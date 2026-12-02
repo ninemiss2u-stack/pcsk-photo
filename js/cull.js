@@ -49,9 +49,39 @@
     clearTimeout(toast._t);
     toast._t = setTimeout(() => { t.className = 'toast'; }, 4000);
   }
+  // ---------- กันหน้าจอดับระหว่างทำงาน ----------
+  // มือถือจะพักหน้าเว็บเมื่อจอดับหรือสลับไปแอปอื่น การวิเคราะห์/บันทึกจึงหยุดกลางคัน
+  // ระหว่างที่มีงานค้างอยู่ จึงขอให้จอเปิดค้างไว้ (Screen Wake Lock) และขอใหม่ทุกครั้งที่กลับมาที่หน้านี้
+  const awake = { reasons: new Set(), lock: null, wasHidden: false };
+  async function requestWake() {
+    if (!awake.reasons.size || awake.lock || document.visibilityState !== 'visible') return;
+    if (!('wakeLock' in navigator)) return;
+    try {
+      const l = await navigator.wakeLock.request('screen');
+      if (!awake.reasons.size) { l.release().catch(() => {}); return; } // งานเสร็จระหว่างรอ
+      awake.lock = l;
+      l.addEventListener('release', () => { if (awake.lock === l) awake.lock = null; });
+    } catch (e) { console.warn('เปิดจอค้างไว้ไม่ได้', e); }
+  }
+  function keepAwake(reason, on) {
+    if (on) { awake.reasons.add(reason); requestWake(); }
+    else {
+      awake.reasons.delete(reason);
+      if (!awake.reasons.size && awake.lock) { const l = awake.lock; awake.lock = null; l.release().catch(() => {}); }
+    }
+    $('awakeNote').hidden = !awake.reasons.has('analyze');
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') { if (awake.reasons.size) awake.wasHidden = true; return; }
+    requestWake();
+    if (awake.wasHidden && awake.reasons.size) toast('กลับมาทำงานต่อแล้ว ระหว่างนี้อย่าปิดจอหรือสลับแอป งานจะได้ไม่หยุด');
+    awake.wasHidden = false;
+  });
+
   const STEPS = ['stepStart', 'stepProgress', 'stepResults'];
   function show(step) {
     STEPS.forEach(id => { $(id).hidden = id !== step; });
+    keepAwake('analyze', step === 'stepProgress');
     const at = STEPS.indexOf(step);
     document.querySelectorAll('#stepper li').forEach((li, i) => {
       li.classList.toggle('on', i === at);
@@ -973,6 +1003,7 @@
   }
   function saveBusy(on) {
     save.busy = on;
+    keepAwake('save', on);
     ['saveShare', 'saveEach', 'saveZip'].forEach(id => { $(id).disabled = on; });
     if (!on) saveLabels();
   }
@@ -1050,6 +1081,7 @@
     btn.textContent = verb + '...';
     btn.disabled = true;
     state.exporting = true;
+    keepAwake('export', true);
     $('restart').disabled = true;
     try {
       if (window.showDirectoryPicker) {
@@ -1079,6 +1111,7 @@
       toast('บันทึกไม่สำเร็จ: ' + ((e && e.message) || e), 'error');
     } finally {
       state.exporting = false;
+      keepAwake('export', false);
       $('restart').disabled = false;
       btn.disabled = false;
       btn.textContent = exportLabel();

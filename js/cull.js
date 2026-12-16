@@ -638,22 +638,54 @@
     return `<div class="meters">${bars}</div><div class="chips-i">${iss.join('')}${good.join('')}</div>`;
   }
 
+  const statusText = keep => keep ? '✓ เก็บ' : '✕ คัดออก';
   function card(p) {
     const badges = badgesOf(p);
     const tip = `${p.name} · คะแนน ${p.score}` + (!p.keep && p.reason ? ` · ${p.reason}` : '');
-    return `<div class="cp ${p.keep ? 'keep' : 'drop'}" data-id="${p.id}" title="${esc(tip)}">
-      <img src="${p.thumbUrl}" alt="${esc(p.name)}" loading="lazy" draggable="false">
+    // กดด้วยคีย์บอร์ดได้: Tab/ลูกศรเลื่อน, Enter/Space สลับ เก็บ/คัดออก, Z ดูภาพใหญ่
+    return `<div class="cp ${p.keep ? 'keep' : 'drop'}" data-id="${p.id}" title="${esc(tip)}" tabindex="-1" role="checkbox" aria-checked="${p.keep}" aria-label="${esc(p.name)} คะแนน ${p.score}" aria-keyshortcuts="Enter Space Z">
+      <img src="${p.thumbUrl}" alt="" loading="lazy" draggable="false">
       <span class="cp-score" title="คะแนนความคมชัดและแสง">${p.score}</span>
-      <button type="button" class="cp-zoom" aria-label="ดูภาพใหญ่"><svg viewBox="0 0 24 24" width="16" height="16"><circle cx="11" cy="11" r="6" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-4.5-4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
-      <span class="cp-status">${p.keep ? '✓ เก็บ' : '✕ คัดออก'}</span>
+      <button type="button" class="cp-zoom" tabindex="-1" aria-label="ดูภาพใหญ่ (Z)"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="11" cy="11" r="6" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-4.5-4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+      <span class="cp-status" aria-hidden="true">${statusText(p.keep)}</span>
       <span class="cp-badges">${badges.join('')}</span>
     </div>`;
+  }
+
+  // รูปจำนวนมาก: สร้างการ์ดเฉพาะส่วนที่ใกล้จะเห็นบนจอ ส่วนอื่นเป็นกล่องว่างที่จองความสูงไว้
+  // (ไม่สร้าง DOM หลายพันชิ้นทุกครั้งที่เปลี่ยนแท็บหรือปรับค่า)
+  const CHUNK = 48;            // การ์ดต่อหนึ่งก้อน
+  const lazy = { chunks: [], io: null, focusId: null };
+  function fillChunk(el) {
+    const ids = lazy.chunks[+el.dataset.c];
+    if (!ids || !el.classList.contains('lazy')) return;
+    el.innerHTML = ids.map(id => card(state.byId.get(id))).join('');
+    el.classList.remove('lazy');
+    el.style.minHeight = '';
+    lazy.io && lazy.io.unobserve(el);
+  }
+  function chunkHeight(n, width) {
+    const cols = Math.max(1, Math.floor((width + 10) / 160));
+    const cw = (width - (cols - 1) * 10) / cols;
+    return Math.ceil(n / cols) * (cw * 2 / 3 + 6 + 10) - 10;
   }
 
   function renderList() {
     const f = state.filter;
     const view = [];
-    const grid = arr => { arr.forEach(p => view.push(p.id)); return `<div class="cp-grid">${arr.map(card).join('')}</div>`; };
+    lazy.chunks = [];
+    if (lazy.io) lazy.io.disconnect();
+    const width = $('list').clientWidth || 800;
+    const grid = arr => {
+      let out = '';
+      for (let i = 0; i < arr.length; i += CHUNK) {
+        const ids = arr.slice(i, i + CHUNK).map(p => p.id);
+        ids.forEach(id => view.push(id));
+        const c = lazy.chunks.push(ids) - 1;
+        out += `<div class="cp-grid lazy" data-c="${c}" style="min-height:${chunkHeight(ids.length, width)}px"></div>`;
+      }
+      return out;
+    };
     let html = '';
 
     if (f === 'keep' || f === 'drop' || f === 'review') {
@@ -680,6 +712,31 @@
     }
     state.view = view;
     $('list').innerHTML = html || '<div class="empty"><h2>ไม่มีรูปในหมวดนี้</h2></div>';
+
+    const boxes = $('list').querySelectorAll('.cp-grid.lazy');
+    if ('IntersectionObserver' in window) {
+      lazy.io = new IntersectionObserver(es => es.forEach(e => e.isIntersecting && fillChunk(e.target)), { rootMargin: '1200px 0px' });
+      boxes.forEach(b => lazy.io.observe(b));
+    } else boxes.forEach(fillChunk);
+    // การ์ดแรกเป็นจุดที่กด Tab เข้ามา (roving tabindex: ทั้งรายการนับเป็นจุดเดียว)
+    const first = view.includes(lazy.focusId) ? lazy.focusId : view[0];
+    if (first !== undefined) cardEl(first, false);
+  }
+
+  // หาการ์ดของรูป (สร้างก้อนนั้นก่อนถ้ายังไม่ได้สร้าง) และตั้งให้เป็นจุดที่ Tab เข้ามา
+  function cardEl(id, focus) {
+    const c = lazy.chunks.findIndex(ids => ids.includes(id));
+    if (c < 0) return null;
+    const box = $('list').querySelector(`.cp-grid[data-c="${c}"]`);
+    if (!box) return null;
+    fillChunk(box);
+    const el = box.querySelector(`.cp[data-id="${id}"]`);
+    if (!el) return null;
+    $('list').querySelectorAll('.cp[tabindex="0"]').forEach(x => { if (x !== el) x.tabIndex = -1; });
+    el.tabIndex = 0;
+    lazy.focusId = id;
+    if (focus) { el.focus({ preventScroll: true }); el.scrollIntoView({ block: 'nearest' }); }
+    return el;
   }
 
   function renderAll() {
@@ -804,7 +861,8 @@
     if (p.key) PCSKStore.setPick(p.key, state.overrides.has(p.id) ? keep : null); // จำไว้เผื่อแท็บถูกปิด
     document.querySelectorAll(`.cp[data-id="${p.id}"]`).forEach(el => {
       el.className = 'cp ' + (keep ? 'keep' : 'drop');
-      el.querySelector('.cp-status').textContent = keep ? '✓ เก็บ' : '✕ คัดออก';
+      el.setAttribute('aria-checked', keep);
+      el.querySelector('.cp-status').textContent = statusText(keep);
     });
     const gk = document.querySelector(`.grp[data-g="${p.group}"] .gk`);
     if (gk) gk.textContent = state.groups[p.group].filter(x => x.keep).length;
@@ -819,8 +877,32 @@
     const el = e.target.closest('.cp');
     if (!el) return;
     const p = state.byId.get(+el.dataset.id);
+    cardEl(p.id, false);
     if (e.target.closest('.cp-zoom')) openPreview(p.id);
     else setKeep(p, !p.keep);
+  });
+  // คีย์บอร์ดบนการ์ด: ลูกศรเลื่อน, Home/End, Enter/Space สลับ, Z หรือ O ดูภาพใหญ่
+  $('list').addEventListener('keydown', e => {
+    const el = e.target.closest && e.target.closest('.cp');
+    if (!el || e.target !== el || e.altKey || e.ctrlKey || e.metaKey) return;
+    const id = +el.dataset.id, p = state.byId.get(id);
+    const k = e.key;
+    if (k === 'Enter' || k === ' ') { e.preventDefault(); setKeep(p, !p.keep); return; }
+    if (k === 'z' || k === 'Z' || k === 'o' || k === 'O') { e.preventDefault(); openPreview(id); return; }
+    const i = state.view.indexOf(id);
+    let j = null;
+    if (k === 'ArrowRight') j = i + 1;
+    else if (k === 'ArrowLeft') j = i - 1;
+    else if (k === 'Home') j = 0;
+    else if (k === 'End') j = state.view.length - 1;
+    else if (k === 'ArrowDown' || k === 'ArrowUp') {
+      const cols = getComputedStyle(el.parentElement).gridTemplateColumns.split(' ').length || 1;
+      j = i + (k === 'ArrowDown' ? cols : -cols);
+    }
+    if (j === null) return;
+    e.preventDefault();
+    j = Math.max(0, Math.min(state.view.length - 1, j));
+    if (j !== i) cardEl(state.view[j], true);
   });
   $('tabs').addEventListener('click', e => {
     const b = e.target.closest('[data-f]');
@@ -877,7 +959,9 @@
     t.className = 'btn btn-sm ' + (p.keep ? 'btn-keep' : 'btn-light');
   }
   function closePreview() {
+    const id = state.view[pv.idx];
     pv.el.hidden = true;
+    if (id !== undefined) cardEl(id, true); // กลับไปที่การ์ดของรูปล่าสุด (สะดวกสำหรับคีย์บอร์ด)
     pv.img.removeAttribute('src');
     if (pv.url) { URL.revokeObjectURL(pv.url); pv.url = null; }
     document.body.classList.remove('no-scroll');

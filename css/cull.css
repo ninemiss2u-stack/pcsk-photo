@@ -206,6 +206,10 @@
 .cp { position: relative; border-radius: 10px; overflow: hidden; cursor: pointer; background: var(--border); border: 3px solid transparent; user-select: none; }
 .cp img { width: 100%; aspect-ratio: 3 / 2; object-fit: cover; transition: opacity .15s, filter .15s; }
 .cp.keep { border-color: var(--keep); }
+.cp:focus { outline: none; }
+.cp:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+.cp:focus-visible img { opacity: 1; filter: none; }
+.cp-grid.lazy { contain: strict; }
 .cp.drop img { opacity: .38; filter: grayscale(.7); }
 .cp:hover img { opacity: 1; filter: none; }
 .cp-score { position: absolute; top: 6px; left: 6px; background: rgba(0, 0, 0, .65); color: #fff; font-size: .78rem; font-weight: 600; padding: 0 7px; border-radius: 6px; }

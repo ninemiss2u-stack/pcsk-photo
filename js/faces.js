@@ -8,15 +8,41 @@
   const MIN_FACE = 0.03;      // ไม่นับหน้าที่เล็กกว่า 3% ของด้านยาว (คนไกล ๆ ฉากหลัง ตรวจตาไม่แม่น)
   const CLOSED = 0.5;         // ค่าการหลับตาเฉลี่ยสองข้างที่ถือว่าหลับตา (0-1)
 
+  // SRI: ตรวจ hash ทุกไฟล์ที่โหลดจากภายนอกก่อนใช้ ถ้าไฟล์ถูกแก้ไขจะไม่ทำงาน (คำนวณจากแพ็กเกจ npm เวอร์ชันเดียวกัน)
+  const SRI = {
+    'vision_bundle.mjs': 'sha384-pv/a53slpd9r+c7gv5R/Yx+690OjBKfh44t0YEEQi74uhGupAjv0NpiHrzlmhiVn',
+    'wasm/vision_wasm_internal.js': 'sha384-kqX2jGDkWeDYqzs7HpikHthiB1zh/xFyMJu6Fkp8UUMPwamqZBRwL39vNtSQwS5E',
+    'wasm/vision_wasm_internal.wasm': 'sha384-5znl2S0CAaFpqRz3rLzstYkWpBwEMzGDbWzlALJ20VPUX6VLjrVqAUdJEHcmXMdc',
+    'wasm/vision_wasm_nosimd_internal.js': 'sha384-BQunnb2RrWwTlqL/gGpV1KOoZnLcsIb8uWDD21uhLVtQuKG0HsmfmhlDSDjnA1iw',
+    'wasm/vision_wasm_nosimd_internal.wasm': 'sha384-4TZi4A8vwDwAdUuCp/TZFPzVRWERk0T4QnOxMCMY9qFnzvDnndjdiIHzBZ0xu/oB',
+    model: 'sha384-tYQh+yJE8llY+zO4RviZmWaSKs5W9tsB0ix5rjQVpF5/CLTqmwtP7bYtkUi2w65P'
+  };
+  // โหลดแบบตรวจ hash (fetch ตรวจให้เอง ไม่ตรงจะ error) แล้วคืนเป็น blob URL
+  async function fetchChecked(url, integrity, type) {
+    const r = await fetch(url, { integrity, mode: 'cors', credentials: 'omit' });
+    if (!r.ok) throw new Error('โหลดไม่สำเร็จ ' + r.status);
+    const buf = await r.arrayBuffer();
+    return type ? URL.createObjectURL(new Blob([buf], { type })) : new Uint8Array(buf);
+  }
+  const asset = (name, type) => fetchChecked(`${BASE}/${name}`, SRI[name], type);
+
   let lm = null, loading = null;
   function load() {
     if (lm) return Promise.resolve(lm);
     if (!loading) {
       loading = (async () => {
-        const vision = await import(`${BASE}/vision_bundle.mjs`);
-        const files = await vision.FilesetResolver.forVisionTasks(`${BASE}/wasm`);
+        const modelP = fetchChecked(MODEL, SRI.model);
+        modelP.catch(() => {});
+        const vision = await import(await asset('vision_bundle.mjs', 'text/javascript'));
+        const kind = (await vision.FilesetResolver.isSimdSupported()) ? 'wasm_internal' : 'wasm_nosimd_internal';
+        const [wasmLoaderPath, wasmBinaryPath, model] = await Promise.all([
+          asset(`wasm/vision_${kind}.js`, 'text/javascript'),
+          asset(`wasm/vision_${kind}.wasm`, 'application/wasm'),
+          modelP
+        ]);
+        const files = { wasmLoaderPath, wasmBinaryPath };
         const make = delegate => vision.FaceLandmarker.createFromOptions(files, {
-          baseOptions: { modelAssetPath: MODEL, delegate },
+          baseOptions: { modelAssetBuffer: model, delegate },
           runningMode: 'IMAGE',
           numFaces: 20,
           outputFaceBlendshapes: true,

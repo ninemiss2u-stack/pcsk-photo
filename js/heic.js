@@ -12,6 +12,8 @@
       loading = new Promise((res, rej) => {
         const s = document.createElement('script');
         s.src = SRC;
+        s.integrity = 'sha384-OTofQ0MEeiSgh62havBcemCIK0gqj809wX6UA0uPISNMRnR6NZyCdGzX3SbLrgwL';
+        s.crossOrigin = 'anonymous';
         s.onload = () => (root.heic2any ? res() : rej(new Error('โหลดตัวแปลงไฟล์ HEIC ไม่สำเร็จ')));
         s.onerror = () => { loading = null; rej(new Error('โหลดตัวแปลงไฟล์ HEIC ไม่สำเร็จ กรุณาต่ออินเทอร์เน็ตแล้วลองใหม่')); };
         document.head.appendChild(s);

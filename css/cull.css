@@ -294,3 +294,21 @@
   .settings .set { width: 100%; }
   .brand-seal { width: 40px; height: 40px; }
 }
+
+/* ---------- นาฬิกากล้องหลายตัว ---------- */
+.clock-panel { padding: 16px 20px; margin: 0 0 16px; }
+.clock-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.clock-head .wm-title { margin: 0 auto 0 0; }
+.clock-row { display: grid; grid-template-columns: minmax(150px, 230px) 1fr; gap: 6px 14px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); }
+.clock-row:first-child { border-top: 0; }
+.clock-name { font-weight: 600; overflow-wrap: anywhere; }
+.clock-name small { display: block; font-weight: 400; color: var(--muted); }
+.clock-bar { position: relative; height: 14px; border-radius: 7px; background: var(--border); }
+.clock-bar i { position: absolute; top: 0; bottom: 0; min-width: 6px; border-radius: 7px; background: var(--primary); opacity: .85; }
+.clock-row.ref .clock-bar i { background: var(--gold); }
+.clock-ctl { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.clock-ctl button { font: inherit; font-size: .82rem; padding: 3px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+.clock-ctl button:hover { border-color: var(--primary); }
+.clock-ctl button:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+.clock-ctl output { min-width: 8.5em; text-align: center; font-variant-numeric: tabular-nums; font-size: .88rem; }
+@media (max-width: 640px) { .clock-row { grid-template-columns: 1fr; } .clock-ctl { grid-column: 1; } }

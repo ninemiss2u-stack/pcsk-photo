@@ -109,6 +109,17 @@
         <button class="btn btn-ghost btn-sm" id="resetManual" type="button">ล้างการเลือกด้วยมือ</button>
       </div>
 
+      <section class="panel clock-panel" id="clockPanel" aria-labelledby="clockTitle" hidden>
+        <div class="clock-head">
+          <h2 id="clockTitle" class="wm-title">นาฬิกากล้องหลายตัว</h2>
+          <button class="btn btn-ghost btn-sm" id="clockAuto" type="button">หาค่าชดเชยอัตโนมัติ</button>
+          <button class="btn btn-ghost btn-sm" id="clockReset" type="button">ล้างค่าชดเชย</button>
+        </div>
+        <p class="muted small">พบรูปจากหลายกล้อง ถ้านาฬิกาในกล้องตั้งไว้ไม่ตรงกัน ภาพช่วงเดียวกันจะถูกแยกกลุ่มหรือเรียงผิดลำดับ
+          ให้เลื่อนเวลาของแต่ละกล้องจนแถบเวลาซ้อนกันตรงช่วงงาน (ไฟล์รูปไม่ถูกแก้ไข)</p>
+        <div id="clockRows"></div>
+      </section>
+
       <section class="panel wm-panel" aria-labelledby="wmTitle">
         <div class="wm-controls">
           <h2 id="wmTitle" class="wm-title">ปรับภาพและลายน้ำ</h2>

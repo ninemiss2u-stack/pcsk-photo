@@ -17,8 +17,9 @@
     return new Promise((res, rej) => c.toBlob(b => (b ? res(b) : rej(new Error('toBlob failed'))), type, quality));
   }
 
-  // ---------- EXIF: วันเวลาที่ถ่าย ----------
-  function readExifDate(buf) {
+  // ---------- EXIF: วันเวลาที่ถ่าย + กล้องที่ถ่าย ----------
+  // คืน { taken, camera } (camera = ยี่ห้อ รุ่น และเลขท้ายตัวกล้อง ใช้แยกนาฬิกาของกล้องแต่ละตัว) หรือ null
+  function readExif(buf) {
     const v = new DataView(buf);
     if (v.byteLength < 12 || v.getUint16(0) !== 0xFFD8) return null;
     let off = 2;
@@ -27,13 +28,13 @@
       if ((marker & 0xFF00) !== 0xFF00 || marker === 0xFFDA || marker === 0xFFD9) return null;
       const len = v.getUint16(off + 2);
       if (marker === 0xFFE1 && v.getUint32(off + 4) === 0x45786966 && v.getUint16(off + 8) === 0) {
-        return readTiffDate(v, off + 10);
+        return readTiff(v, off + 10);
       }
       off += 2 + len;
     }
     return null;
   }
-  function readTiffDate(v, t) {
+  function readTiff(v, t) {
     const le = v.getUint16(t) === 0x4949;
     const u16 = o => v.getUint16(o, le);
     const u32 = o => v.getUint32(o, le);
@@ -62,17 +63,30 @@
       return s;
     };
     const ifd0 = entries(u32(t + 4));
-    let s = null;
+    const str = e => (e ? (ascii(e) || '').replace(/\s+/g, ' ').trim() : '');
+    let s = null, serial = '';
     if (ifd0[0x8769]) {
       const exif = entries(u32(ifd0[0x8769] + 8));
       if (exif[0x9003]) s = ascii(exif[0x9003]);   // DateTimeOriginal
+      serial = str(exif[0xA431]);                  // BodySerialNumber
     }
     if (!s && ifd0[0x0132]) s = ascii(ifd0[0x0132]); // DateTime
+    const make = str(ifd0[0x010F]), model = str(ifd0[0x0110]);
+    // "Canon" + "Canon EOS R6" -> "Canon EOS R6"
+    let camera = model.toLowerCase().startsWith(make.split(' ')[0].toLowerCase()) ? model : [make, model].filter(Boolean).join(' ');
+    if (camera && serial) camera += ' #' + serial.slice(-4);
     const m = s && s.match(/^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})/);
-    if (!m || +m[1] < 1990) return null;
-    const d = new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
-    return isNaN(d) ? null : d;
+    let taken = null;
+    if (m && +m[1] >= 1990) {
+      const d = new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
+      if (!isNaN(d)) taken = d;
+    }
+    return { taken, camera: camera || '' };
   }
+  const readExifFile = async file => {
+    try { return readExif(await file.slice(0, 262144).arrayBuffer()) || { taken: null, camera: '' }; }
+    catch (e) { return { taken: null, camera: '' }; }
+  };
 
   // ---------- วัดค่าต่าง ๆ จากพิกเซล ----------
   function boxResize(src, W, H, w, h) {
@@ -260,8 +274,7 @@
 
   // opts.faceBmp: คืนรูปขนาด FACE_MAX เป็น ImageBitmap ด้วย (ถอดรหัส JPEG เต็มครั้งเดียว ใช้ได้ทั้งสองขั้น)
   async function analyzeFile(file, opts) {
-    let taken = null;
-    try { taken = readExifDate(await file.slice(0, 262144).arrayBuffer()); } catch (e) { taken = null; }
+    const { taken, camera } = await readExifFile(file);
 
     const bmp = await decode(file);
     const width = bmp.width, height = bmp.height;
@@ -294,8 +307,8 @@
     tctx.drawImage(c, 0, 0, tc.width, tc.height);
     const thumb = await canvasToBlob(tc, 'image/jpeg', 0.8);
 
-    return Object.assign({ taken, width, height, thumb, noise, faceBmp }, measure(px, W, H));
+    return Object.assign({ taken, camera, width, height, thumb, noise, faceBmp }, measure(px, W, H));
   }
 
-  root.CullCore = { analyzeFile };
+  root.CullCore = { analyzeFile, readExifFile };
 })(typeof self !== 'undefined' ? self : window);

@@ -365,12 +365,16 @@
     await faceLoop;
     for (let i = 0; i < total; i++) persist(i, true);
 
+    // ผลที่จำไว้จากรุ่นก่อนยังไม่มีชื่อกล้อง อ่านเพิ่มเฉพาะส่วนหัวไฟล์ (เร็ว ไม่ต้องวิเคราะห์ใหม่)
+    await Promise.all(results.map(async (r, i) => {
+      if (r && r.camera === undefined) { r.camera = (await Core.readExifFile(files[i])).camera; saved[i] = false; persist(i, true); }
+    }));
     results.forEach((r, i) => {
       if (!r) return;
       const f = files[i];
       const p = Object.assign({}, r, faceRes[i] || {}, {
         id: i, file: f, name: f.name, path: relPath(f),
-        time: r.taken || f.lastModified, thumbUrl: URL.createObjectURL(r.thumb)
+        shot: r.taken || f.lastModified, cam: r.camera || '', thumbUrl: URL.createObjectURL(r.thumb)
       });
       delete p.thumb;
       state.photos.push(p);
@@ -425,6 +429,9 @@
 
   function recompute() {
     const P = state.photos;
+    // เวลาที่ใช้จัดกลุ่ม = เวลาในไฟล์ + ค่าชดเชยนาฬิกาของกล้องตัวนั้น
+    const clock = state.settings.clock || {};
+    P.forEach(p => { p.time = p.shot + (clock[p.cam] || 0); });
     // ความคมชัดเทียบกับคอนทราสต์ของภาพ เพื่อไม่ให้ภาพมืดถูกมองว่าเบลอ
     P.forEach(p => { p.focus = p.sharp / (p.std * p.std + 25); });
     const sharps = P.map(p => p.focus).sort((a, b) => a - b);
@@ -441,12 +448,24 @@
     }
 
     // จัดกลุ่มตามลำดับเวลาที่ถ่าย: ภาพที่คล้ายกับภาพล่าสุดในกลุ่มจะถูกรวมเข้ากลุ่มเดียวกัน
+    // เทียบกับกลุ่มล่าสุดหลายกลุ่ม (ไม่ใช่แค่กลุ่มเดียว) เพราะรูปจากหลายกล้องสลับกันตามเวลา
+    // ภาพจากกล้องอีกตัวที่แทรกมาจึงไม่ทำให้กลุ่มภาพซ้ำขาดออกจากกัน
     const s = SENS[state.settings.sens];
     const groups = [];
-    let cur = null;
+    let open = [];
     for (const p of [...P].sort(byTime)) {
-      if (cur && cur.slice(-4).some(q => isSimilar(p, q, s))) cur.push(p);
-      else { cur = [p]; groups.push(cur); }
+      open = open.filter(g => p.time - g[g.length - 1].time <= MAX_GAP);
+      let best = null, bestD = Infinity;
+      for (let k = open.length - 1, n = 0; k >= 0 && n < 8; k--, n++) {
+        const g = open[k];
+        for (const q of g.slice(-4)) {
+          if (!isSimilar(p, q, s)) continue;
+          const d = hamming(p.hash, q.hash);
+          if (d < bestD) { bestD = d; best = g; }
+        }
+      }
+      if (best) { best.push(p); open.splice(open.indexOf(best), 1); open.push(best); }
+      else { const g = [p]; groups.push(g); open.push(g); }
     }
 
     // เลือกภาพในกลุ่มแบบช่างภาพ: ภาพที่ทุกคนลืมตาและไม่เบลอมาก่อน แม้คะแนนรวมจะต่ำกว่าเล็กน้อย
@@ -609,6 +628,134 @@
     $('rawWrap').hidden = !s.raw;
   }
 
+  // ---------- นาฬิกากล้องหลายตัว ----------
+  // แต่ละกล้องมีค่าชดเชยเวลา (ms) เก็บใน settings.clock[ชื่อกล้อง] จำไว้ใช้ครั้งต่อไปด้วย เพราะนาฬิกากล้องตัวเดิมมักคลาดเท่าเดิม
+  const camLabel = c => c || 'ไม่ทราบกล้อง (ไม่มีข้อมูลในไฟล์)';
+  function fmtOff(ms) {
+    if (!ms) return 'ตรงตามไฟล์';
+    let a = Math.round(Math.abs(ms) / 1000);
+    const d = Math.floor(a / 86400); a %= 86400;
+    const h = Math.floor(a / 3600); a %= 3600;
+    const m = Math.floor(a / 60), sec = a % 60;
+    const parts = [];
+    if (d) parts.push(`${num(d)} วัน`);
+    if (h) parts.push(`${h} ชม.`);
+    if (m) parts.push(`${m} นาที`);
+    if (sec) parts.push(`${sec} วิ.`);
+    return (ms > 0 ? '+' : '−') + parts.join(' ');
+  }
+  function cameras() {
+    const m = new Map();
+    for (const p of state.photos) {
+      let c = m.get(p.cam);
+      if (!c) m.set(p.cam, c = { cam: p.cam, n: 0, min: Infinity, max: -Infinity, photos: [] });
+      c.n++; c.photos.push(p);
+      if (p.shot < c.min) c.min = p.shot;
+      if (p.shot > c.max) c.max = p.shot;
+    }
+    return [...m.values()].sort((a, b) => b.n - a.n || a.cam.localeCompare(b.cam)); // กล้องหลัก = รูปมากที่สุด
+  }
+  let clockCams = [];
+  const offOf = cam => (state.settings.clock || {})[cam] || 0;
+  function setOff(cam, ms) {
+    const c = Object.assign({}, state.settings.clock);
+    if (ms) c[cam] = ms; else delete c[cam];
+    state.settings.clock = c;
+    saveSettings();
+    recompute();
+    renderAll();
+  }
+  const CLOCK_STEPS = [['−1 ชม.', -3600e3], ['−10 นาที', -600e3], ['−1 นาที', -60e3], ['+1 นาที', 60e3], ['+10 นาที', 600e3], ['+1 ชม.', 3600e3]];
+  function renderClock() {
+    clockCams = cameras();
+    const panel = $('clockPanel');
+    panel.hidden = clockCams.length < 2;
+    if (panel.hidden) return;
+    const lo = Math.min(...clockCams.map(c => c.min + offOf(c.cam)));
+    const hi = Math.max(...clockCams.map(c => c.max + offOf(c.cam)));
+    const span = Math.max(1, hi - lo);
+    const t = x => new Date(x).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
+    $('clockRows').innerHTML = clockCams.map((c, i) => {
+      const off = offOf(c.cam), a = c.min + off, b = c.max + off;
+      const left = (a - lo) / span * 100, width = (b - a) / span * 100;
+      return `<div class="clock-row${i ? '' : ' ref'}" data-i="${i}">
+        <div class="clock-name">${esc(camLabel(c.cam))}<small>${num(c.n)} รูป${i ? '' : ' · กล้องหลัก'} · ${fmtTime(a)} – ${t(b)}</small></div>
+        <div class="clock-bar" title="ช่วงเวลาที่ถ่าย (หลังชดเชย)"><i style="left:${left}%;width:${width}%"></i></div>
+        <div class="clock-ctl" role="group" aria-label="ชดเชยเวลา ${esc(camLabel(c.cam))}">
+          ${CLOCK_STEPS.slice(0, 3).map(([l, d]) => `<button type="button" data-d="${d}">${l}</button>`).join('')}
+          <output aria-live="polite">${fmtOff(off)}</output>
+          ${CLOCK_STEPS.slice(3).map(([l, d]) => `<button type="button" data-d="${d}">${l}</button>`).join('')}
+          ${i ? '<button type="button" data-a="start" title="เลื่อนให้รูปแรกของกล้องนี้ตรงกับรูปแรกของกล้องหลัก">เริ่มพร้อมกล้องหลัก</button>' : ''}
+          ${off ? '<button type="button" data-a="zero">ล้าง</button>' : ''}
+        </div>
+      </div>`;
+    }).join('');
+  }
+  $('clockRows').addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const c = clockCams[+b.closest('.clock-row').dataset.i];
+    if (!c) return;
+    const ref = clockCams[0];
+    // ตารางถูกสร้างใหม่หลังปรับ จึงคืนโฟกัสให้ปุ่มเดิม (ใช้คีย์บอร์ดกดซ้ำได้ต่อเนื่อง)
+    const row = b.closest('.clock-row').dataset.i, sel = b.dataset.d ? `[data-d="${b.dataset.d}"]` : '';
+    const refocus = () => { const x = $('clockRows').querySelector(`.clock-row[data-i="${row}"] button${sel}`); if (x) x.focus(); };
+    setTimeout(refocus);
+    if (b.dataset.d) setOff(c.cam, offOf(c.cam) + +b.dataset.d);
+    else if (b.dataset.a === 'zero') setOff(c.cam, 0);
+    else if (b.dataset.a === 'start') setOff(c.cam, Math.round((ref.min + offOf(ref.cam) - c.min) / 1000) * 1000);
+  });
+  $('clockReset').onclick = () => { state.settings.clock = {}; saveSettings(); recompute(); renderAll(); toast('ใช้เวลาตามไฟล์ของทุกกล้องแล้ว'); };
+
+  // หาค่าชดเชยอัตโนมัติ: หาคู่ภาพที่หน้าตาเหมือนกันมาก (ฉากเดียวกัน) ระหว่างกล้องหลักกับกล้องอื่น
+  // แล้วดูว่าเวลาต่างกันเท่าไร ถ้าหลายคู่ต่างกันเท่า ๆ กัน (ภายใน 2 นาที) ถือว่านาฬิกาคลาดเท่านั้น
+  function packHash(h) { let a = 0, b = 0; for (let i = 0; i < 32; i++) { a = (a << 1) | h[i]; b = (b << 1) | h[i + 32]; } return [a >>> 0, b >>> 0]; }
+  const pop = x => { x -= (x >>> 1) & 0x55555555; x = (x & 0x33333333) + ((x >>> 2) & 0x33333333); return (((x + (x >>> 4)) & 0x0F0F0F0F) * 0x01010101) >>> 24; };
+  function estimateOffset(ref, other) {
+    const R = ref.photos.map(p => ({ p, h: packHash(p.hash) })), O = other.photos.map(p => ({ p, h: packHash(p.hash) }));
+    const s = SENS[1]; // เกณฑ์เข้ม: ต้องเหมือนกันมากจริง ๆ
+    const dts = [];
+    for (const o of O) {
+      let best = null, bd = s.h + 1;
+      for (const r of R) {
+        const d = pop(o.h[0] ^ r.h[0]) + pop(o.h[1] ^ r.h[1]);
+        if (d < bd && colorDist(o.p, r.p) <= s.c) { bd = d; best = r; }
+      }
+      if (best) dts.push(best.p.shot - o.p.shot);
+    }
+    if (dts.length < 3) return null;
+    dts.sort((a, b) => a - b);
+    const W = 120e3;
+    let bi = 0, bn = 0;
+    for (let i = 0, j = 0; i < dts.length; i++) {
+      while (dts[i] - dts[j] > W) j++;
+      if (i - j + 1 > bn) { bn = i - j + 1; bi = j; }
+    }
+    // ต้องได้อย่างน้อย 3 คู่ และเกินครึ่งของคู่ทั้งหมด จึงเชื่อได้
+    if (bn < 3 || bn < dts.length / 2) return null;
+    const win = dts.slice(bi, bi + bn);
+    return { off: Math.round(win[Math.floor(bn / 2)] / 1000) * 1000, pairs: bn };
+  }
+  $('clockAuto').onclick = () => {
+    const cams = cameras();
+    if (cams.length < 2) return;
+    const ref = cams[0], clock = Object.assign({}, state.settings.clock);
+    const found = [], miss = [];
+    for (const c of cams.slice(1)) {
+      const r = estimateOffset(ref, c);
+      if (!r) { miss.push(camLabel(c.cam)); continue; }
+      const off = (clock[ref.cam] || 0) + r.off;
+      if (off) clock[c.cam] = off; else delete clock[c.cam];
+      found.push(`${camLabel(c.cam)} ${fmtOff(off)} (จาก ${num(r.pairs)} คู่ภาพ)`);
+    }
+    state.settings.clock = clock;
+    saveSettings();
+    recompute();
+    renderAll();
+    if (found.length) toast('ตั้งค่าชดเชยแล้ว: ' + found.join(', ') + (miss.length ? ` · หาไม่ได้: ${miss.join(', ')} ลองปรับเองด้วยปุ่ม` : ''));
+    else toast('ไม่พบภาพฉากเดียวกันจากหลายกล้องพอจะเทียบเวลาได้ ลองกด "เริ่มพร้อมกล้องหลัก" หรือปรับเองด้วยปุ่ม', 'error');
+  };
+
   function badgesOf(p) {
     const badges = [];
     if (p.best) badges.push('<b class="bd best">ดีที่สุดในกลุ่ม</b>');
@@ -745,6 +892,7 @@
     $('sensLabel').textContent = SENS[state.settings.sens].label;
     $('setBlur').checked = !!state.settings.dropBlur;
     renderSkipNote();
+    renderClock();
     renderStats();
     renderList();
     renderWmControls();

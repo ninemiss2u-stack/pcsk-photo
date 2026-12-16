@@ -235,9 +235,65 @@
     return new Blob([out.subarray(0, 2), seg, out.subarray(rest)], { type: 'image/jpeg' });
   }
 
-  // สร้างไฟล์ใหม่ความละเอียดเต็ม: ปรับแสงและสี (ถ้าเปิด) แล้วใส่ลายน้ำ (ถ้าเปิด)
-  async function renderFile(file, o, enhance) {
-    await ready();
+  // ---------- ปรับภาพเบื้องหลัง (Web Worker) ----------
+  // เปิดรูป ย่อ และปรับแสง/สี ใน Worker แล้วส่งภาพกลับมาใส่ลายน้ำในหน้าเว็บ
+  // ถ้าเบราว์เซอร์ทำไม่ได้ (เช่น Safari รุ่นเก่า หรือเปิดไฟล์ตรงจากเครื่อง) จะทำในหน้าเว็บแบบเดิม
+  let rw = null, rwBroken = false, rwSeq = 0;
+  const rwPending = new Map();
+  function renderWorker() {
+    if (rwBroken) return null;
+    if (rw) return rw;
+    try { rw = new Worker('js/render-worker.js'); }
+    catch (e) { rwBroken = true; return null; }
+    rw.onmessage = e => {
+      const { id, ok, bmp, error } = e.data;
+      const p = rwPending.get(id);
+      if (!p) return;
+      rwPending.delete(id);
+      if (ok) p.res(bmp);
+      else {
+        if (/OffscreenCanvas|2d context/.test(error)) rwBroken = true; // เบราว์เซอร์นี้ทำเบื้องหลังไม่ได้เลย ใช้แบบเดิมตลอด
+        p.rej(new Error(error));
+      }
+    };
+    rw.onerror = e => {
+      if (e.preventDefault) e.preventDefault();
+      rwBroken = true;
+      rwPending.forEach(p => p.rej(new Error('render worker failed')));
+      rwPending.clear();
+      try { rw.terminate(); } catch (err) { /* ignore */ }
+      rw = null;
+    };
+    return rw;
+  }
+  function prepareInWorker(file, enhance) {
+    const w = renderWorker();
+    if (!w) return Promise.reject(new Error('no worker'));
+    return new Promise((res, rej) => {
+      const id = ++rwSeq;
+      rwPending.set(id, { res, rej });
+      w.postMessage({ id, file, enhance: enhance || null, maxPixels: MAX_PIXELS });
+    });
+  }
+  // เตรียมรูปถัดไปไว้ล่วงหน้า 1 รูป: Worker ปรับภาพรูปถัดไประหว่างที่หน้าเว็บใส่ลายน้ำและสร้างไฟล์รูปปัจจุบัน
+  let ahead = null; // { file, enhanceKey, promise }
+  const enhKey = e => JSON.stringify(e || null);
+  // มือถือไม่เตรียมล่วงหน้า: ภาพที่ถือไว้เพิ่มอีก 1 รูป (ราว 64-100 MB) เสี่ยงให้หน่วยความจำเต็ม
+  const PREFETCH = !(IS_IOS || /Android/i.test(navigator.userAgent));
+  function prefetch(file, enhance) {
+    if (!PREFETCH || rwBroken || !file) return;
+    if (ahead) ahead.promise.then(b => b && b.close(), () => {}); // ไม่ได้ใช้ ทิ้งไป
+    const promise = prepareInWorker(file, enhance);
+    promise.catch(() => {});
+    ahead = { file, key: enhKey(enhance), promise };
+  }
+  function takeAhead(file, enhance) {
+    if (ahead && ahead.file === file && ahead.key === enhKey(enhance)) { const p = ahead.promise; ahead = null; return p; }
+    return null;
+  }
+
+  // แบบเดิมในหน้าเว็บ (สำรอง)
+  async function prepareHere(file, enhance) {
     const bmp = await decode(file);
     const sz = fitSize(bmp.width, bmp.height);
     const c = canvas(sz.w, sz.h);
@@ -246,6 +302,29 @@
     ctx.drawImage(bmp, 0, 0, sz.w, sz.h);
     bmp.close();
     if (enhance && root.PCSKEnhance) root.PCSKEnhance.apply(ctx, c.width, c.height, enhance);
+    return c;
+  }
+
+  // สร้างไฟล์ใหม่ความละเอียดเต็ม: ปรับแสงและสี (ถ้าเปิด) แล้วใส่ลายน้ำ (ถ้าเปิด)
+  // nextFile: รูปที่จะบันทึกถัดไป (ถ้ามี) จะถูกส่งให้ Worker ปรับภาพล่วงหน้าระหว่างที่รูปนี้กำลังใส่ลายน้ำ
+  async function renderFile(file, o, enhance, nextFile) {
+    await ready();
+    let c, ctx;
+    let bmp = null;
+    let job = null;
+    if (!rwBroken) { job = takeAhead(file, enhance) || prepareInWorker(file, enhance); job.catch(() => {}); }
+    prefetch(nextFile, enhance);
+    try { if (job) bmp = await job; }
+    catch (e) { if (!rwBroken) console.warn('ปรับภาพเบื้องหลังไม่ได้ ทำในหน้าเว็บแทน', file.name, e); }
+    if (bmp) {
+      c = canvas(bmp.width, bmp.height);
+      ctx = c.getContext('2d', { willReadFrequently: true }); // ภาพบนหน่วยความจำปกติ สร้างไฟล์ JPEG ได้เร็วกว่าการอ่านกลับจาก GPU
+      ctx.drawImage(bmp, 0, 0);
+      bmp.close();
+    } else {
+      c = await prepareHere(file, enhance);
+      ctx = c.getContext('2d');
+    }
     if (o) draw(ctx, c.width, c.height, o);
     const png = /png$/i.test(file.type);
     const type = png ? 'image/png' : 'image/jpeg';

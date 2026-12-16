@@ -1017,7 +1017,8 @@
         let data = it.file;
         if (wm || enh) {
           try {
-            const r = await WM.renderFile(it.file, wm, enh);
+            // ส่งรูปถัดไปด้วย ให้ Worker ปรับภาพล่วงหน้าระหว่างที่รูปนี้กำลังใส่ลายน้ำ
+            const r = await WM.renderFile(it.file, wm, enh, idx < items.length ? items[idx].file : null);
             data = r.blob;
             ext = r.ext;
           } catch (e) {

@@ -27,7 +27,8 @@
   function analyze(src, W, H) {
     const sc = Math.min(1, 320 / Math.max(W, H));
     const w = Math.max(8, Math.round(W * sc)), h = Math.max(8, Math.round(H * sc));
-    const c = document.createElement('canvas');
+    // ใช้ได้ทั้งในหน้าเว็บและใน Web Worker (ปรับภาพเบื้องหลังตอนบันทึก)
+    const c = typeof document !== 'undefined' ? document.createElement('canvas') : new OffscreenCanvas(w, h);
     c.width = w; c.height = h;
     const x = c.getContext('2d', { willReadFrequently: true });
     x.drawImage(src, 0, 0, w, h);
@@ -178,4 +179,4 @@
   }
 
   root.PCSKEnhance = { apply, analyze, LOOKS: Object.keys(LOOKS) };
-})(window);
+})(typeof self !== 'undefined' ? self : window);

@@ -96,13 +96,16 @@
     const avg = (arr, k) => arr.reduce((a, f) => a + f[k], 0) / arr.length;
     const cx = main.reduce((a, f) => a + f.x + f.w / 2, 0) / main.length / W;
     const cy = main.reduce((a, f) => a + f.y + f.h / 2, 0) / main.length / H;
+    // นับหลับตา/ความคมเฉพาะตัวแบบหลัก: คนเดินผ่านฉากหลังที่กะพริบตาไม่ควรทำให้ภาพเสีย
+    // ความคมใช้ค่าเฉลี่ยของทุกหน้าหลัก (ภาพหมู่ที่ชัดแค่คนเดียวไม่ควรได้คะแนนเต็ม)
+    const faceSharp = avg(main, 'sharp');
     return {
       faces: faces.length,
-      closed: faces.filter(f => f.closed).length,
-      blink: avg(faces, 'blink'),
+      closed: main.filter(f => f.closed).length,
+      blink: avg(main, 'blink'),
       mainFaces: main.length,
-      faceSharp: Math.max(...main.map(f => f.sharp)),
-      focusRatio: best ? Math.max(...main.map(f => f.sharp)) / best : 1,
+      faceSharp,
+      focusRatio: best ? faceSharp / best : 1,
       lookAway: main.filter(f => f.yaw > 0.5).length,
       talking: main.filter(f => f.jaw > 0.35 && f.smile < 0.3).length,
       smile: avg(main, 'smile'),

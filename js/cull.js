@@ -387,8 +387,11 @@
       else { cur = [p]; groups.push(cur); }
     }
 
+    // เลือกภาพในกลุ่มแบบช่างภาพ: ภาพที่ทุกคนลืมตาและไม่เบลอมาก่อน แม้คะแนนรวมจะต่ำกว่าเล็กน้อย
+    // (หลับตา 1 คน เทียบเท่าคะแนนต่างกัน 20 แต้ม ถ้าภาพที่ลืมตาแย่กว่านั้นมาก ก็ยังเลือกภาพที่ดีกว่า)
+    const rankKey = p => p.score - 20 * (p.closed || 0) - (p.blurry ? 30 : 0);
     groups.forEach((g, gi) => {
-      const ranked = [...g].sort((a, b) => b.score - a.score);
+      const ranked = [...g].sort((a, b) => rankKey(b) - rankKey(a) || b.score - a.score);
       let kept = 0;
       ranked.forEach((p, ri) => {
         p.group = gi;
@@ -823,6 +826,23 @@
   $('pvClose').onclick = closePreview;
   $('pvToggle').onclick = pvToggle;
   pv.el.addEventListener('click', e => { if (e.target.classList.contains('lb-stage')) closePreview(); });
+  // มือถือ: ปัดซ้าย/ขวาเพื่อเปลี่ยนภาพ แตะสองครั้งเพื่อสลับ เก็บ / คัดออก
+  const sw = { x: 0, y: 0, t: 0, lastTap: 0 };
+  pv.el.addEventListener('touchstart', e => {
+    if (e.touches.length !== 1) { sw.t = 0; return; }
+    sw.x = e.touches[0].clientX; sw.y = e.touches[0].clientY; sw.t = Date.now();
+  }, { passive: true });
+  pv.el.addEventListener('touchend', e => {
+    if (!sw.t || e.target.closest('button')) return;
+    const t = e.changedTouches[0], dx = t.clientX - sw.x, dy = t.clientY - sw.y, dt = Date.now() - sw.t;
+    sw.t = 0;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5 && dt < 700) { pvStep(dx < 0 ? 1 : -1); return; }
+    if (Math.abs(dx) < 10 && Math.abs(dy) < 10 && e.target === pv.img) { // แตะพื้นหลังหนึ่งครั้ง = ปิด จึงนับเฉพาะการแตะที่ตัวภาพ
+      const now = Date.now();
+      if (now - sw.lastTap < 300) { e.preventDefault(); sw.lastTap = 0; pvToggle(); }
+      else sw.lastTap = now;
+    }
+  });
   document.addEventListener('keydown', e => {
     if (pv.el.hidden) return;
     if (e.key === 'Escape') closePreview();

@@ -52,16 +52,19 @@
   // ---------- กันหน้าจอดับระหว่างทำงาน ----------
   // มือถือจะพักหน้าเว็บเมื่อจอดับหรือสลับไปแอปอื่น การวิเคราะห์/บันทึกจึงหยุดกลางคัน
   // ระหว่างที่มีงานค้างอยู่ จึงขอให้จอเปิดค้างไว้ (Screen Wake Lock) และขอใหม่ทุกครั้งที่กลับมาที่หน้านี้
-  const awake = { reasons: new Set(), lock: null, wasHidden: false };
+  const awake = { reasons: new Set(), lock: null, pending: false, wasHidden: false };
   async function requestWake() {
-    if (!awake.reasons.size || awake.lock || document.visibilityState !== 'visible') return;
+    // pending: กันการขอซ้อนกันระหว่างรอคำขอแรก ไม่อย่างนั้นจะได้ lock สองอันและปล่อยได้แค่อันเดียว จอเลยไม่ดับ
+    if (!awake.reasons.size || awake.lock || awake.pending || document.visibilityState !== 'visible') return;
     if (!('wakeLock' in navigator)) return;
+    awake.pending = true;
     try {
       const l = await navigator.wakeLock.request('screen');
       if (!awake.reasons.size) { l.release().catch(() => {}); return; } // งานเสร็จระหว่างรอ
       awake.lock = l;
       l.addEventListener('release', () => { if (awake.lock === l) awake.lock = null; });
     } catch (e) { console.warn('เปิดจอค้างไว้ไม่ได้', e); }
+    finally { awake.pending = false; }
   }
   function keepAwake(reason, on) {
     if (on) { awake.reasons.add(reason); requestWake(); }

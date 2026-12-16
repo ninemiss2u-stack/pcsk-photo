@@ -3,6 +3,7 @@
 (function (root) {
   const ANALYZE_MAX = 640;  // ย่อรูปเหลือด้านยาวเท่านี้ก่อนวิเคราะห์
   const THUMB_MAX = 360;    // รูปย่อสำหรับแสดงผล
+  const FACE_MAX = 1600;    // รูปย่อสำหรับตัวตรวจใบหน้า (ส่งต่อให้ไม่ต้องเปิดไฟล์เต็มซ้ำ)
   const TILES = 6;          // แบ่งภาพเป็น 6x6 ช่องเพื่อหาส่วนที่คมที่สุด
 
   function makeCanvas(w, h) {
@@ -257,7 +258,8 @@
     catch (e) { return await createImageBitmap(file); }
   }
 
-  async function analyzeFile(file) {
+  // opts.faceBmp: คืนรูปขนาด FACE_MAX เป็น ImageBitmap ด้วย (ถอดรหัส JPEG เต็มครั้งเดียว ใช้ได้ทั้งสองขั้น)
+  async function analyzeFile(file, opts) {
     let taken = null;
     try { taken = readExifDate(await file.slice(0, 262144).arrayBuffer()); } catch (e) { taken = null; }
 
@@ -271,6 +273,17 @@
     ctx.drawImage(bmp, 0, 0, W, H);
     let noise = null;
     try { noise = noiseFromBitmap(bmp); } catch (e) { noise = null; }
+    let faceBmp = null;
+    if (opts && opts.faceBmp) {
+      try {
+        const fs = Math.min(1, FACE_MAX / Math.max(width, height));
+        const fc = makeCanvas(Math.round(width * fs), Math.round(height * fs));
+        const fx = fc.getContext('2d');
+        fx.imageSmoothingQuality = 'high';
+        fx.drawImage(bmp, 0, 0, fc.width, fc.height);
+        faceBmp = fc.transferToImageBitmap ? fc.transferToImageBitmap() : await createImageBitmap(fc);
+      } catch (e) { faceBmp = null; } // ตัวตรวจใบหน้าจะเปิดไฟล์เองแทน
+    }
     bmp.close();
     const px = ctx.getImageData(0, 0, W, H).data;
 
@@ -281,7 +294,7 @@
     tctx.drawImage(c, 0, 0, tc.width, tc.height);
     const thumb = await canvasToBlob(tc, 'image/jpeg', 0.8);
 
-    return Object.assign({ taken, width, height, thumb, noise }, measure(px, W, H));
+    return Object.assign({ taken, width, height, thumb, noise, faceBmp }, measure(px, W, H));
   }
 
   root.CullCore = { analyzeFile };

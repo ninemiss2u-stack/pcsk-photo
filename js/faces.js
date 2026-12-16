@@ -33,9 +33,10 @@
   const canvas = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
 
   // ตรวจรูปหนึ่งรูป: คืนจำนวนหน้า และจำนวนคนที่หลับตา
-  async function analyze(file) {
+  // src เป็นไฟล์ หรือ ImageBitmap ที่ย่อไว้แล้วจากขั้นวิเคราะห์ (ไม่ต้องถอดรหัสไฟล์เต็มซ้ำ) ฟังก์ชันนี้ปิด bitmap ให้เอง
+  async function analyze(src) {
     const L = await load();
-    const bmp = await root.PCSKWatermark.decode(file);
+    const bmp = typeof ImageBitmap !== 'undefined' && src instanceof ImageBitmap ? src : await root.PCSKWatermark.decode(src);
     const sc = Math.min(1, MAX_SIDE / Math.max(bmp.width, bmp.height));
     const W = Math.round(bmp.width * sc), H = Math.round(bmp.height * sc);
     const img = canvas(W, H);

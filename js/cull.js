@@ -238,56 +238,112 @@
       };
       return {
         terminate: () => w.terminate(),
-        run(file) {
-          if (broken) return Core.analyzeFile(file);
+        run(file, opts) {
+          if (broken) return Core.analyzeFile(file, opts);
           return new Promise((res, rej) => {
             const id = ++seq;
-            pending.set(id, { res, rej, fallback: () => Core.analyzeFile(file).then(res, rej) });
-            w.postMessage({ id, file });
+            pending.set(id, { res, rej, fallback: () => Core.analyzeFile(file, opts).then(res, rej) });
+            w.postMessage({ id, file, opts });
           });
         }
       };
     });
   }
 
+  // วิเคราะห์รูป และตรวจใบหน้าไปพร้อมกัน:
+  // Worker หลายตัววิเคราะห์ความคม/แสง/ภาพซ้ำ (CPU) แล้วส่งรูปย่อต่อให้ตัวตรวจใบหน้าในหน้าเว็บ (GPU) ทันที
+  // ไม่ต้องรอให้ขั้นแรกเสร็จทั้งหมด และไม่ต้องเปิดไฟล์รูปเต็มซ้ำเป็นรอบที่สอง
   async function analyzeAll(files) {
     resetResults();
     show('stepProgress');
-    $('pTitle').textContent = 'กำลังวิเคราะห์รูป...';
+    $('pTitle').textContent = 'กำลังวิเคราะห์รูปและตรวจใบหน้า...';
     state.cancelled = false;
+    state.facesOff = false;
     const total = files.length;
-    const results = new Array(total);
-    let done = 0, failed = 0, next = 0;
+    const results = new Array(total), faceRes = new Array(total);
+    let done = 0, failed = 0, next = 0, facesDone = 0;
     const t0 = performance.now();
 
+    // โหลดตัวตรวจใบหน้าไปพร้อมกับเริ่มวิเคราะห์
+    let facesOn = true;
+    const facesReady = PCSKFaces.load().catch(e => {
+      console.warn('โหลดตัวตรวจใบหน้าไม่ได้', e);
+      toast('โหลดตัวตรวจใบหน้าไม่สำเร็จ (ต้องต่ออินเทอร์เน็ต) จึงคัดรูปโดยไม่ตรวจหลับตา', 'error');
+      facesOn = false;
+      state.facesOff = true;
+    });
+
     const update = () => {
-      $('pBar').style.width = (done / total * 100) + '%';
-      $('pText').textContent = `วิเคราะห์แล้ว ${num(done)} จาก ${num(total)} รูป` + (failed ? ` (เปิดไม่ได้ ${failed})` : '');
-      if (done > 3 && done < total) {
-        const left = (performance.now() - t0) / done * (total - done) / 1000;
+      // แถบความคืบหน้านับทั้งสองขั้น ขั้นใบหน้าคิดเฉพาะเมื่อโหลดตัวตรวจได้
+      const steps = facesOn ? total * 2 : total, did = done + (facesOn ? facesDone : 0);
+      $('pBar').style.width = (did / steps * 100) + '%';
+      $('pText').textContent = `วิเคราะห์แล้ว ${num(done)} จาก ${num(total)} รูป` + (failed ? ` (เปิดไม่ได้ ${failed})` : '')
+        + (facesOn ? ` · ตรวจใบหน้าแล้ว ${num(facesDone)} รูป` : '');
+      const elapsed = performance.now() - t0;
+      if (did > 3 && did < steps) {
+        const left = elapsed / did * (steps - did) / 1000;
         $('pEta').textContent = left > 90 ? `เหลือประมาณ ${Math.ceil(left / 60)} นาที` : `เหลือประมาณ ${Math.ceil(left)} วินาที`;
       } else $('pEta').textContent = '';
     };
     update();
 
+    // คิวรูปรอตรวจใบหน้า เก็บรูปย่อไว้ไม่เกิน QMAX รูป ไม่ให้กินหน่วยความจำ (รูปละราว 7 MB)
+    // ถ้าตรวจใบหน้าตามไม่ทัน รูปที่เกินจะเก็บแค่ลำดับไว้ แล้วตัวตรวจเปิดไฟล์เองภายหลัง Worker จึงไม่ต้องรอ
+    const QMAX = 8;
+    const queue = [];
+    let held = 0, wake = null, producing = true;
+    const notify = () => { if (wake) { const w = wake; wake = null; w(); } };
+    const faceLoop = (async () => {
+      await facesReady;
+      while (true) {
+        if (!queue.length) {
+          if (!producing || state.cancelled) break;
+          await new Promise(r => { wake = r; });
+          continue;
+        }
+        const { i, src } = queue.shift();
+        if (src) held--;
+        if (!facesOn || state.cancelled) { if (src && src.close) src.close(); continue; }
+        try { faceRes[i] = await PCSKFaces.analyze(src || files[i]); }
+        catch (e) { console.warn('ตรวจใบหน้าไม่ได้', files[i].name, e); faceRes[i] = null; }
+        facesDone++;
+        update();
+      }
+      queue.splice(0).forEach(q => { if (q.src && q.src.close) q.src.close(); });
+    })();
+
     const nWorkers = clamp((navigator.hardwareConcurrency || 4) - 1, 1, 6);
     const workers = makeWorkers(nWorkers);
+    const opts = { faceBmp: true };
     const loop = async analyze => {
       while (!state.cancelled && next < total) {
         const i = next++;
-        try { results[i] = await analyze(files[i]); }
+        try {
+          const r = await analyze(files[i]);
+          const src = r.faceBmp; delete r.faceBmp;
+          results[i] = r;
+          if (facesOn && !state.cancelled) {
+            const keep = src && held < QMAX;
+            if (keep) held++; else if (src && src.close) src.close();
+            queue.push({ i, src: keep ? src : null });
+            notify();
+          } else if (src && src.close) src.close();
+        }
         catch (e) { failed++; console.warn('analyze failed', files[i].name, e); }
         done++;
         update();
       }
     };
-    await Promise.all(workers ? workers.map(w => loop(f => w.run(f))) : [loop(Core.analyzeFile), loop(Core.analyzeFile)]);
+    await Promise.all(workers ? workers.map(w => loop(f => w.run(f, opts))) : [loop(f => Core.analyzeFile(f, opts)), loop(f => Core.analyzeFile(f, opts))]);
     if (workers) workers.forEach(w => w.terminate());
+    producing = false;
+    notify();
+    await faceLoop;
 
     results.forEach((r, i) => {
       if (!r) return;
       const f = files[i];
-      const p = Object.assign({}, r, {
+      const p = Object.assign({}, r, faceRes[i] || {}, {
         id: i, file: f, name: f.name, path: relPath(f),
         time: r.taken || f.lastModified, thumbUrl: URL.createObjectURL(r.thumb)
       });
@@ -297,8 +353,6 @@
     });
     state.failed = failed;
     state.total = total;
-    state.facesOff = false;
-    if (state.photos.length && !state.cancelled) await detectFaces();
 
     if (!state.photos.length) {
       show('stepStart');
@@ -309,31 +363,6 @@
     renderAll();
   }
   $('cancel').onclick = () => { state.cancelled = true; };
-
-  // ตรวจใบหน้าและคนหลับตา (ทำต่อจากการวิเคราะห์หลัก กดหยุดได้)
-  async function detectFaces() {
-    const P = state.photos, n = P.length;
-    $('pTitle').textContent = 'กำลังตรวจใบหน้าและคนหลับตา...';
-    $('pBar').style.width = '0%';
-    $('pText').textContent = 'กำลังโหลดตัวตรวจใบหน้า...';
-    $('pEta').textContent = '';
-    try { await PCSKFaces.load(); }
-    catch (e) {
-      console.warn('โหลดตัวตรวจใบหน้าไม่ได้', e);
-      toast('โหลดตัวตรวจใบหน้าไม่สำเร็จ (ต้องต่ออินเทอร์เน็ต) จึงคัดรูปโดยไม่ตรวจหลับตา', 'error');
-      state.facesOff = true;
-      return;
-    }
-    const t0 = performance.now();
-    for (let i = 0; i < n && !state.cancelled; i++) {
-      try { Object.assign(P[i], await PCSKFaces.analyze(P[i].file)); }
-      catch (e) { console.warn('ตรวจใบหน้าไม่ได้', P[i].name, e); }
-      $('pBar').style.width = ((i + 1) / n * 100) + '%';
-      $('pText').textContent = `ตรวจใบหน้าแล้ว ${num(i + 1)} จาก ${num(n)} รูป`;
-      const left = (performance.now() - t0) / (i + 1) * (n - i - 1) / 1000;
-      $('pEta').textContent = i > 1 && i < n - 1 ? (left > 90 ? `เหลือประมาณ ${Math.ceil(left / 60)} นาที` : `เหลือประมาณ ${Math.ceil(left)} วินาที`) : '';
-    }
-  }
 
   function resetResults() {
     state.photos.forEach(p => URL.revokeObjectURL(p.thumbUrl));

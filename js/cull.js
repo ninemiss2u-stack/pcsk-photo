@@ -1322,8 +1322,10 @@
   };
 
   // ป้องกันการปิดหน้าโดยไม่ตั้งใจหลังคัดรูปแล้ว
+  // เตือนก่อนออกเฉพาะตอนที่งานจะหายจริง: กำลังวิเคราะห์ / กำลังบันทึก
+  // หรือเครื่องนี้จำผลการคัดไม่ได้ (เช่น โหมดส่วนตัว) ส่วนกรณีปกติ เปิดรูปชุดเดิมอีกครั้งผลจะกลับมาเอง
   window.addEventListener('beforeunload', e => {
-    if (state.photos.length) { e.preventDefault(); e.returnValue = ''; }
+    if (awake.reasons.size || (state.photos.length && !PCSKStore.usable())) { e.preventDefault(); e.returnValue = ''; }
   });
 
   setTimeout(() => PCSKStore.prune(), 3000); // ลบผลที่จำไว้เกิน 30 วัน

@@ -6,10 +6,10 @@
 (function (root) {
   const DB = 'pcsk-cull', VER = 1;
   // เปลี่ยนเลขนี้เมื่อวิธีวิเคราะห์ใน cull-core.js / faces.js เปลี่ยน ผลเก่าจะไม่ถูกนำมาใช้
-  const ANALYSIS_VER = 1;
+  const ANALYSIS_VER = 2; // 2: เปลี่ยนกุญแจไฟล์ไม่ใช้เวลาแก้ไข
   const KEEP_DAYS = 30;
 
-  let dbp = null;
+  let dbp = null, usable = false;
   function open() {
     if (!dbp) {
       dbp = new Promise((res, rej) => {
@@ -23,15 +23,17 @@
         rq.onsuccess = () => res(rq.result);
         rq.onerror = () => rej(rq.error);
         rq.onblocked = () => rej(new Error('blocked'));
-      }).catch(e => { console.warn('จำผลการคัดไว้ในเครื่องไม่ได้', e); return null; });
+      }).then(db => { usable = true; return db; })
+        .catch(e => { console.warn('จำผลการคัดไว้ในเครื่องไม่ได้', e); return null; });
     }
     return dbp;
   }
   const done = tx => new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = tx.onabort = () => rej(tx.error); });
 
-  // กุญแจของไฟล์: ตำแหน่ง + ขนาด + เวลาแก้ไข (ไฟล์เดิมที่ถูกแก้จะได้กุญแจใหม่)
+  // กุญแจของไฟล์: ตำแหน่ง + ขนาด (ขนาดไฟล์ JPEG/RAW ละเอียดถึงไบต์ รูปต่างกันแทบไม่มีทางเท่ากัน)
+  // ไม่ใช้เวลาแก้ไขไฟล์ เพราะ iPhone/iPad ให้เวลาเป็นตอนกดเลือกรูป ทำให้เลือกรูปชุดเดิมแล้วจำไม่ได้
   // ผลวิเคราะห์ใส่เลขรุ่นของวิธีวิเคราะห์นำหน้า ส่วนการเลือกเองของผู้ใช้ไม่ขึ้นกับรุ่น
-  const keyOf = (path, f) => `${path}|${f.size}|${f.lastModified}`;
+  const keyOf = (path, f) => `${path}|${f.size}`;
   const PREFIX = ANALYSIS_VER + '|';
 
   async function getMany(name, keys) {
@@ -90,5 +92,5 @@
     }
   }
 
-  root.PCSKStore = { keyOf, getPhotos, putPhoto, getPicks, setPick, clearPicks, prune };
+  root.PCSKStore = { usable: () => usable, keyOf, getPhotos, putPhoto, getPicks, setPick, clearPicks, prune };
 })(window);

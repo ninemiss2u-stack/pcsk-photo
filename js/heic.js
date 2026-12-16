@@ -1,8 +1,8 @@
 // รองรับไฟล์ HEIC/HEIF จาก iPhone: แปลงเป็น JPG ก่อนนำไปคัด
-// Chrome/Edge เปิด HEIC เองไม่ได้ จึงใช้ตัวแปลง heic2any (โหลดเฉพาะตอนมีไฟล์ HEIC และต้องต่ออินเทอร์เน็ตครั้งแรก)
+// Chrome/Edge เปิด HEIC เองไม่ได้ จึงใช้ตัวแปลง heic2any (โหลดเฉพาะตอนมีไฟล์ HEIC)
 // รูปไม่ได้ถูกส่งออกไปไหน การแปลงทำในเบราว์เซอร์บนเครื่องนี้
 (function (root) {
-  const SRC = 'https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js';
+  const SRC = 'vendor/heic2any/heic2any.min.js'; // heic2any 0.0.4 อยู่ในเว็บนี้เอง ใช้ได้แม้ไม่มีเน็ต
   const HEIC_RE = /\.(heic|heif)$/i;
   let loading = null;
 
@@ -13,7 +13,6 @@
         const s = document.createElement('script');
         s.src = SRC;
         s.integrity = 'sha384-OTofQ0MEeiSgh62havBcemCIK0gqj809wX6UA0uPISNMRnR6NZyCdGzX3SbLrgwL';
-        s.crossOrigin = 'anonymous';
         s.onload = () => (root.heic2any ? res() : rej(new Error('โหลดตัวแปลงไฟล์ HEIC ไม่สำเร็จ')));
         s.onerror = () => { loading = null; rej(new Error('โหลดตัวแปลงไฟล์ HEIC ไม่สำเร็จ กรุณาต่ออินเทอร์เน็ตแล้วลองใหม่')); };
         document.head.appendChild(s);

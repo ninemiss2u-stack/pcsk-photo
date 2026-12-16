@@ -295,6 +295,9 @@
   .brand-seal { width: 40px; height: 40px; }
 }
 
+.offline-note { margin: 12px 0 0; color: var(--primary); font-weight: 500; }
+@media (prefers-color-scheme: dark) { .offline-note { color: #9ccf78; } }
+
 /* ---------- นาฬิกากล้องหลายตัว ---------- */
 .clock-panel { padding: 16px 20px; margin: 0 0 16px; }
 .clock-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }

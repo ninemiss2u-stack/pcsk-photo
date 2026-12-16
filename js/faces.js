@@ -1,14 +1,15 @@
 // ตรวจใบหน้าและคนหลับตาในรูป ด้วย MediaPipe Face Landmarker (ของ Google)
-// ตัวตรวจทำงานในเบราว์เซอร์บนเครื่องนี้ ไม่มีการส่งรูปออกไป แต่ต้องต่ออินเทอร์เน็ตครั้งแรกเพื่อโหลดตัวตรวจ
+// ตัวตรวจทำงานในเบราว์เซอร์บนเครื่องนี้ ไม่มีการส่งรูปออกไป เปิดเว็บครั้งแรกแล้วใช้แบบไม่มีเน็ตได้
 (function (root) {
   const VER = '0.10.14';
-  const BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VER}`;
-  const MODEL = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+  // ไฟล์อยู่ในเว็บนี้เอง (vendor/) ไม่พึ่ง CDN และ sw.js เก็บไว้ในเครื่องให้ใช้ได้แม้ไม่มีเน็ต
+  const BASE = 'vendor/mediapipe';
+  const MODEL = BASE + '/face_landmarker.task';
   const MAX_SIDE = 1600;      // ย่อรูปเหลือด้านยาวเท่านี้ก่อนตรวจ
   const MIN_FACE = 0.03;      // ไม่นับหน้าที่เล็กกว่า 3% ของด้านยาว (คนไกล ๆ ฉากหลัง ตรวจตาไม่แม่น)
   const CLOSED = 0.5;         // ค่าการหลับตาเฉลี่ยสองข้างที่ถือว่าหลับตา (0-1)
 
-  // SRI: ตรวจ hash ทุกไฟล์ที่โหลดจากภายนอกก่อนใช้ ถ้าไฟล์ถูกแก้ไขจะไม่ทำงาน (คำนวณจากแพ็กเกจ npm เวอร์ชันเดียวกัน)
+  // SRI: ตรวจ hash ทุกไฟล์ที่โหลดจากภายนอกก่อนใช้ ถ้าไฟล์ถูกแก้ไขจะไม่ทำงาน (คำนวณจากแพ็กเกจ npm @mediapipe/tasks-vision เวอร์ชันเดียวกัน)
   const SRI = {
     'vision_bundle.mjs': 'sha384-pv/a53slpd9r+c7gv5R/Yx+690OjBKfh44t0YEEQi74uhGupAjv0NpiHrzlmhiVn',
     'wasm/vision_wasm_internal.js': 'sha384-kqX2jGDkWeDYqzs7HpikHthiB1zh/xFyMJu6Fkp8UUMPwamqZBRwL39vNtSQwS5E',
@@ -19,7 +20,7 @@
   };
   // โหลดแบบตรวจ hash (fetch ตรวจให้เอง ไม่ตรงจะ error) แล้วคืนเป็น blob URL
   async function fetchChecked(url, integrity, type) {
-    const r = await fetch(url, { integrity, mode: 'cors', credentials: 'omit' });
+    const r = await fetch(url, { integrity });
     if (!r.ok) throw new Error('โหลดไม่สำเร็จ ' + r.status);
     const buf = await r.arrayBuffer();
     return type ? URL.createObjectURL(new Blob([buf], { type })) : new Uint8Array(buf);

@@ -60,9 +60,11 @@
           <ul class="howto">
             <li><strong>ทำงานในเครื่องนี้ทั้งหมด</strong> ไม่มีการส่งรูปขึ้นอินเทอร์เน็ต (ถ้าเบราว์เซอร์ถามว่าจะ "อัปโหลด" ไฟล์ ให้กดยืนยันได้ รูปไม่ได้ออกไปไหน)</li>
             <li><strong>ไม่ลบหรือแก้ไขไฟล์ในเมมโมรี่การ์ด</strong> ลายน้ำจะใส่ในไฟล์ที่บันทึกใหม่เท่านั้น</li>
-            <li>รองรับไฟล์ JPG, PNG, WebP และ HEIC จาก iPhone (แปลงเป็น JPG ให้อัตโนมัติ ครั้งแรกต้องต่ออินเทอร์เน็ต) ถ้ากล้องถ่าย RAW คู่กับ JPG สามารถคัดลอกไฟล์ RAW ตามไปด้วยได้</li>
+            <li>รองรับไฟล์ JPG, PNG, WebP และ HEIC จาก iPhone (แปลงเป็น JPG ให้อัตโนมัติ) ถ้ากล้องถ่าย RAW คู่กับ JPG สามารถคัดลอกไฟล์ RAW ตามไปด้วยได้</li>
             <li>แนะนำให้ใช้ Google Chrome หรือ Microsoft Edge บนคอมพิวเตอร์</li>
+            <li>เปิดเว็บนี้ครั้งแรกตอนต่ออินเทอร์เน็ต ครั้งต่อไปใช้งานได้แม้ไม่มีเน็ต (เช่น ในหอประชุม)</li>
           </ul>
+          <p class="offline-note small" id="offlineNote" role="status" hidden></p>
         </div>
         <figure class="panel sample">
           <canvas id="sampleCanvas" width="960" height="640" aria-label="ตัวอย่างลายน้ำ PCSK PHOTO"></canvas>
@@ -271,7 +273,8 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js" integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG" crossorigin="anonymous"></script>
+  <script src="vendor/jszip/jszip.min.js" integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG"></script>
+  <script src="js/offline.js"></script>
   <script src="js/config.js"></script>
   <script src="js/cull-core.js"></script>
   <script src="js/enhance.js"></script>

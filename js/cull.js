@@ -42,7 +42,7 @@
   const fmtTime = t => new Date(t).toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' });
   const relPath = f => f._path || f.webkitRelativePath || f.name;
   const stemKey = p => p.replace(/\.[^./\\]+$/, '').toLowerCase();
-  const fmtSize = b => b > 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round(b / 1e6) + ' MB';
+  const fmtSize = b => b > 1e9 ? 'ประมาณ ' + (b / 1e9).toFixed(1) + ' GB' : b < 1e6 ? 'ไม่ถึง 1 MB' : 'ประมาณ ' + Math.round(b / 1e6) + ' MB';
 
   function toast(msg, type) {
     const t = $('toast');
@@ -1483,7 +1483,7 @@
     save.sh = null;
     setWork(null);
     const share = shareSupported();
-    $('saveTitle').textContent = `พร้อมบันทึก ${num(save.total)} ไฟล์ (ประมาณ ${fmtSize(save.est)})`;
+    $('saveTitle').textContent = `พร้อมบันทึก ${num(save.total)} ไฟล์ (${fmtSize(save.est)})`;
     $('saveShare').hidden = !share;
     $('saveZip').hidden = !window.JSZip || save.est > ZIP_MAX;
     // ปุ่มหลักอยู่บนสุดและเป็นสีเต็ม: iPhone ใช้เมนูแชร์ เครื่องอื่นใช้ดาวน์โหลด

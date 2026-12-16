@@ -261,9 +261,29 @@
     state.cancelled = false;
     state.facesOff = false;
     const total = files.length;
-    const results = new Array(total), faceRes = new Array(total);
+    const results = new Array(total), faceRes = new Array(total), saved = new Array(total);
     let done = 0, failed = 0, next = 0, facesDone = 0;
     const t0 = performance.now();
+
+    // รูปที่เคยวิเคราะห์ไว้แล้วในเครื่องนี้ ใช้ผลเดิมได้เลย (เปิดชุดเดิมซ้ำหลังแท็บถูกปิด/รีเฟรช)
+    const keys = files.map(f => PCSKStore.keyOf(relPath(f), f));
+    const cached = await PCSKStore.getPhotos(keys);
+    const todo = [], needFaces = [];
+    keys.forEach((k, i) => {
+      const rec = cached.get(k);
+      if (!rec || !rec.r || !rec.r.thumb) { todo.push(i); return; }
+      results[i] = rec.r;
+      done++;
+      if (rec.faces) { faceRes[i] = rec.faces; facesDone++; saved[i] = true; }
+      else needFaces.push(i); // ครั้งก่อนยังไม่ได้ตรวจใบหน้า
+    });
+    const reused = total - todo.length;
+    // จำผลของรูปนี้ไว้ เมื่อวิเคราะห์และตรวจใบหน้าเสร็จแล้ว (final = บันทึกแม้ยังไม่ได้ตรวจใบหน้า)
+    const persist = (i, final) => {
+      if (saved[i] || !results[i] || (!final && faceRes[i] === undefined)) return;
+      saved[i] = true;
+      PCSKStore.putPhoto({ key: keys[i], r: results[i], faces: faceRes[i] || null });
+    };
 
     // โหลดตัวตรวจใบหน้าไปพร้อมกับเริ่มวิเคราะห์
     let facesOn = true;
@@ -307,18 +327,21 @@
         if (!facesOn || state.cancelled) { if (src && src.close) src.close(); continue; }
         try { faceRes[i] = await PCSKFaces.analyze(src || files[i]); }
         catch (e) { console.warn('ตรวจใบหน้าไม่ได้', files[i].name, e); faceRes[i] = null; }
+        persist(i);
         facesDone++;
         update();
       }
       queue.splice(0).forEach(q => { if (q.src && q.src.close) q.src.close(); });
     })();
 
+    needFaces.forEach(i => queue.push({ i, src: null }));
+    if (needFaces.length) notify();
     const nWorkers = clamp((navigator.hardwareConcurrency || 4) - 1, 1, MOBILE ? 2 : 6);
-    const workers = makeWorkers(nWorkers);
+    const workers = todo.length ? makeWorkers(Math.min(nWorkers, todo.length)) : [];
     const opts = { faceBmp: true };
     const loop = async analyze => {
-      while (!state.cancelled && next < total) {
-        const i = next++;
+      while (!state.cancelled && next < todo.length) {
+        const i = todo[next++];
         try {
           const r = await analyze(files[i]);
           const src = r.faceBmp; delete r.faceBmp;
@@ -340,6 +363,7 @@
     producing = false;
     notify();
     await faceLoop;
+    for (let i = 0; i < total; i++) persist(i, true);
 
     results.forEach((r, i) => {
       if (!r) return;
@@ -359,9 +383,17 @@
       show('stepStart');
       return toast('อ่านรูปไม่ได้เลย ลองใช้ Chrome หรือ Edge รุ่นล่าสุด', 'error');
     }
+    // การเลือก เก็บ / คัดออก ที่ผู้ใช้ทำไว้ครั้งก่อน
+    state.photos.forEach(p => { p.key = keys[p.id]; });
+    const picks = await PCSKStore.getPicks(state.photos.map(p => p.key));
+    state.photos.forEach(p => { const k = picks.get(p.key); if (k) state.overrides.set(p.id, !!k.keep); });
     recompute();
     show('stepResults');
     renderAll();
+    const notes = [];
+    if (reused) notes.push(`ใช้ผลวิเคราะห์เดิม ${num(reused)} รูป`);
+    if (picks.size) notes.push(`ใช้การเลือก เก็บ / คัดออก ที่ทำไว้ครั้งก่อน ${num(picks.size)} รูป (กด "ล้างการเลือกด้วยมือ" เพื่อเริ่มเลือกใหม่)`);
+    if (notes.length) toast('จำผลไว้จากครั้งก่อน: ' + notes.join(' · '));
   }
   $('cancel').onclick = () => { state.cancelled = true; };
 
@@ -769,6 +801,7 @@
   function setKeep(p, keep) {
     p.keep = keep;
     if (keep === p.auto) state.overrides.delete(p.id); else state.overrides.set(p.id, keep);
+    if (p.key) PCSKStore.setPick(p.key, state.overrides.has(p.id) ? keep : null); // จำไว้เผื่อแท็บถูกปิด
     document.querySelectorAll(`.cp[data-id="${p.id}"]`).forEach(el => {
       el.className = 'cp ' + (keep ? 'keep' : 'drop');
       el.querySelector('.cp-status').textContent = keep ? '✓ เก็บ' : '✕ คัดออก';
@@ -808,7 +841,7 @@
   $('setKeep').onchange = onSetting;
   $('setSens').oninput = onSetting;
   $('setBlur').onchange = onSetting;
-  $('resetManual').onclick = () => { state.overrides.clear(); recompute(); renderAll(); toast('กลับไปใช้ผลที่ระบบเลือกแล้ว'); };
+  $('resetManual').onclick = () => { PCSKStore.clearPicks(state.photos.map(p => p.key).filter(Boolean)); state.overrides.clear(); recompute(); renderAll(); toast('กลับไปใช้ผลที่ระบบเลือกแล้ว'); };
   $('restart').onclick = () => {
     if (state.overrides.size && !confirm('ยกเลิกผลการคัดนี้และเริ่มใหม่?')) return;
     resetResults();
@@ -1201,6 +1234,8 @@
   window.addEventListener('beforeunload', e => {
     if (state.photos.length) { e.preventDefault(); e.returnValue = ''; }
   });
+
+  setTimeout(() => PCSKStore.prune(), 3000); // ลบผลที่จำไว้เกิน 30 วัน
 
   // สำหรับการทดสอบ
   window.__cull = { state, startWith };

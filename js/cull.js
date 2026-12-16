@@ -950,9 +950,14 @@
   // ---------- บันทึกแบบไม่มีโฟลเดอร์ปลายทาง (มือถือ) ----------
   const save = { files: [], batches: [], bi: 0, busy: false };
   const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const IS_ANDROID = /Android/i.test(navigator.userAgent);
   const ZIP_MAX = 1.5e9;
+  const MANY = 100; // รูปเยอะกว่านี้ แนะนำให้ใช้คอมพิวเตอร์
 
-  // แบ่งชุดสำหรับเมนูแชร์ของเครื่อง: Chrome บน Android รับได้ครั้งละไม่เกิน 10 ไฟล์ / 50 MB
+  // วิธีบันทึกหลักแยกตามเครื่อง:
+  // - iPhone/iPad: เมนูแชร์ เป็นทางเดียวที่รูปเข้าแอปรูปภาพได้ ส่งทุกรูปในครั้งเดียวก่อน ถ้าไม่ได้จึงแบ่งชุด
+  // - Android และคอมพิวเตอร์: ดาวน์โหลดทั้งหมด แตะครั้งเดียว รูปไปอยู่ในโฟลเดอร์ Download (แกลเลอรีแสดงเป็นอัลบั้ม Download)
+  // แบ่งชุดสำหรับเมนูแชร์: Chrome บน Android รับได้ครั้งละไม่เกิน 10 ไฟล์ / 50 MB
   function shareBatches(files) {
     const maxN = IS_IOS ? 20 : 10, maxB = IS_IOS ? 200e6 : 45e6;
     const out = [];
@@ -965,34 +970,47 @@
     if (cur.length) out.push(cur);
     return out;
   }
-  function canShareAll(batches) {
+  function canShare(files) {
     if (!navigator.share || !navigator.canShare) return false;
-    try { return batches.every(b => navigator.canShare({ files: b })); } catch (e) { return false; }
+    try { return navigator.canShare({ files }); } catch (e) { return false; }
   }
+  const canShareAll = batches => batches.every(canShare);
+  // iPhone: ลองส่งทั้งหมดในครั้งเดียวก่อน ถ้าเครื่องบอกล่วงหน้าว่ารับไม่ได้ จึงแบ่งชุด
+  const firstBatches = files => (IS_IOS && canShare(files) ? [files] : shareBatches(files));
+
   function saveLabels() {
     const n = save.batches.length, cur = save.batches[save.bi]; // cur ว่างเมื่อส่งครบทุกชุดแล้ว
-    $('saveShare').textContent = n > 1 && cur ? `บันทึกลงเครื่อง ชุดที่ ${num(save.bi + 1)}/${num(n)} (${num(cur.length)} ไฟล์)` : 'บันทึกลงเครื่อง';
-    $('saveEach').textContent = 'ดาวน์โหลดแยกทีละไฟล์';
+    const base = IS_IOS ? 'บันทึกลงแอปรูปภาพ' : 'ส่งผ่านเมนูแชร์';
+    $('saveShare').textContent = n > 1 && cur ? `${base} ชุดที่ ${num(save.bi + 1)}/${num(n)} (${num(cur.length)} ไฟล์)` : base;
+    $('saveEach').textContent = `ดาวน์โหลดทั้งหมด (${num(save.files.length)} ไฟล์)`;
     $('saveZip').textContent = 'รวมเป็นไฟล์ .zip ไฟล์เดียว';
+  }
+  function saveHint(share) {
+    const batchNote = save.batches.length > 1 ? ` รูปเยอะเกินกว่าจะส่งทีเดียว จึงแบ่งเป็น ${num(save.batches.length)} ชุด แตะปุ่มซ้ำจนครบ` : '';
+    let t;
+    if (IS_IOS && share) t = `แตะ "บันทึกลงแอปรูปภาพ" แล้วเลือก "บันทึกรูปภาพ" (Save Images) รูปจะเข้าแอปรูปภาพ${batchNote}`;
+    else if (IS_ANDROID) t = 'แตะ "ดาวน์โหลดทั้งหมด" ครั้งเดียว รูปจะอยู่ในโฟลเดอร์ Download ดูได้ในแอปแกลเลอรี (อัลบั้ม Download) ถ้าเบราว์เซอร์ถามเรื่องดาวน์โหลดหลายไฟล์ ให้กด "อนุญาต"';
+    else if (IS_IOS) t = 'ไฟล์จะถูกดาวน์โหลดลงแอป Files (โฟลเดอร์ Downloads) เปิดแอป Files แล้วเลือกรูป แตะแชร์ > "บันทึกรูปภาพ" เพื่อย้ายเข้าแอปรูปภาพ';
+    else t = 'ไฟล์จะถูกบันทึกแยกทีละรูปลงโฟลเดอร์ดาวน์โหลด หากเบราว์เซอร์ถามเรื่องดาวน์โหลดหลายไฟล์ ให้กด "อนุญาต"';
+    if ((IS_IOS || IS_ANDROID) && save.files.length > MANY) t += ` · รูปเยอะขนาดนี้ ใช้คอมพิวเตอร์กับ Chrome หรือ Edge จะบันทึกลงโฟลเดอร์ได้ในครั้งเดียว`;
+    $('saveHint').textContent = t;
   }
   function openSave(files) {
     const size = files.reduce((a, f) => a + f.size, 0);
     save.files = files;
-    save.batches = shareBatches(files);
+    save.batches = firstBatches(files);
     save.bi = 0;
     const share = canShareAll(save.batches);
     $('saveTitle').textContent = `พร้อมบันทึก ${num(files.length)} ไฟล์ (${fmtSize(size)})`;
     $('saveShare').hidden = !share;
     $('saveZip').hidden = !window.JSZip || size > ZIP_MAX;
-    // จอสัมผัสใช้เมนูแชร์เป็นหลัก (เลือก "บันทึกรูปภาพ" เพื่อเข้าอัลบั้ม) คอมพิวเตอร์ใช้การดาวน์โหลด
-    const shareFirst = share && (IS_IOS || matchMedia('(pointer: coarse)').matches);
+    // ปุ่มหลักอยู่บนสุดและเป็นสีเต็ม: iPhone ใช้เมนูแชร์ เครื่องอื่นใช้ดาวน์โหลด
+    const shareFirst = share && IS_IOS;
     $('saveShare').classList.toggle('btn-ghost', !shareFirst);
     $('saveEach').classList.toggle('btn-ghost', shareFirst);
-    $('saveHint').textContent = share
-      ? (save.batches.length > 1
-        ? `"บันทึกลงเครื่อง" จะเปิดเมนูแชร์ของเครื่อง ให้เลือก "บันทึกรูปภาพ" หรือแอปแกลเลอรี โดยแบ่งเป็น ${num(save.batches.length)} ชุด กดปุ่มซ้ำจนครบ`
-        : '"บันทึกลงเครื่อง" จะเปิดเมนูแชร์ของเครื่อง ให้เลือก "บันทึกรูปภาพ" หรือแอปแกลเลอรี')
-      : 'ไฟล์จะถูกบันทึกแยกทีละรูปลงโฟลเดอร์ดาวน์โหลด หากเบราว์เซอร์ถามเรื่องดาวน์โหลดหลายไฟล์ ให้กด "อนุญาต"';
+    $('saveShare').style.order = shareFirst ? 0 : 1;
+    $('saveEach').style.order = shareFirst ? 1 : 0;
+    saveHint(share);
     saveLabels();
     $('saveSheet').hidden = false;
     document.body.classList.add('no-scroll');
@@ -1035,7 +1053,15 @@
         return;
       }
     } catch (e) {
-      if (e.name !== 'AbortError') { console.error(e); toast('เปิดเมนูแชร์ไม่สำเร็จ ลองใช้ "ดาวน์โหลดแยกทีละไฟล์" แทน', 'error'); }
+      if (e.name === 'AbortError') { /* ผู้ใช้ปิดเมนูแชร์เอง */ }
+      else if (save.bi === 0 && save.batches.length === 1 && save.files.length > 1) {
+        // ส่งทีเดียวไม่ผ่าน (เครื่องรับไฟล์ไม่ไหว): แบ่งเป็นชุดเล็ก ให้แตะใหม่
+        // เปิดเมนูแชร์ชุดถัดไปเองไม่ได้ เพราะเบราว์เซอร์ต้องการให้ผู้ใช้แตะทุกครั้ง
+        console.warn('ส่งทั้งหมดในครั้งเดียวไม่ได้ จึงแบ่งชุด', e);
+        save.batches = shareBatches(save.files);
+        saveHint(true);
+        toast(`ส่งทีเดียวไม่ได้ จึงแบ่งเป็น ${num(save.batches.length)} ชุด แตะปุ่มอีกครั้ง`, 'error');
+      } else { console.error(e); toast('เปิดเมนูแชร์ไม่สำเร็จ ลองใช้ "ดาวน์โหลดทั้งหมด" แทน', 'error'); }
     }
     saveBusy(false);
   };

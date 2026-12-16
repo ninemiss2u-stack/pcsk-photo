@@ -96,12 +96,34 @@
     return null;
   }
 
+  // Safari (iPhone/iPad/Mac) เปิด HEIC เองได้: แปลงด้วยเบราว์เซอร์ เร็วกว่ามากและไม่ต้องต่ออินเทอร์เน็ต
+  // เบราว์เซอร์ที่เปิดไม่ได้ (Chrome/Edge) จะ throw แล้วไปใช้ heic2any แทน
+  async function nativeJpeg(file) {
+    const W = root.PCSKWatermark;
+    const bmp = await W.decode(file);
+    try {
+      const sz = W.fitSize(bmp.width, bmp.height);
+      const c = document.createElement('canvas');
+      c.width = sz.w; c.height = sz.h;
+      const ctx = c.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(bmp, 0, 0, sz.w, sz.h);
+      const out = await new Promise((res, rej) => c.toBlob(b => (b ? res(b) : rej(new Error('แปลง HEIC ไม่สำเร็จ'))), 'image/jpeg', 0.92));
+      c.width = c.height = 0;
+      return out;
+    } finally { bmp.close(); }
+  }
+
   // แปลงไฟล์ HEIC หนึ่งไฟล์เป็น JPG (คุณภาพ 92%) พร้อมข้อมูลกล้อง
   async function toJpeg(file) {
-    await load();
     const buf = await file.arrayBuffer();
-    let out = await root.heic2any({ blob: new Blob([buf], { type: 'image/heic' }), toType: 'image/jpeg', quality: 0.92 });
-    if (Array.isArray(out)) out = out[0];
+    let out = null;
+    try { out = await nativeJpeg(file); } catch (e) { out = null; }
+    if (!out) {
+      await load();
+      out = await root.heic2any({ blob: new Blob([buf], { type: 'image/heic' }), toType: 'image/jpeg', quality: 0.92 });
+      if (Array.isArray(out)) out = out[0];
+    }
     try {
       const seg = exifFromHeic(buf);
       // ภาพที่แปลงแล้วตั้งตรงอยู่แล้ว จึงตั้ง Orientation เป็นปกติ และตัดรูปย่อเดิมออก

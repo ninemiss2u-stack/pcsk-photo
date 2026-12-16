@@ -14,6 +14,8 @@
     2: { h: 11, c: 24, label: 'ปานกลาง' },
     3: { h: 15, c: 32, label: 'มาก (รวมภาพที่คล้ายกันด้วย)' } };
   const MAX_GAP = 15 * 60 * 1000; // ภาพที่ถ่ายห่างกันเกิน 15 นาที ไม่นับเป็นภาพซ้ำ
+  // มือถือ: หน่วยความจำที่เว็บใช้ได้น้อย (iPhone ราว 1-2 GB ต่อแท็บ) ถ้าเปิดรูปเต็มขนาดพร้อมกันหลายรูป แท็บจะถูกปิด
+  const MOBILE = /Android|iPad|iPhone|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
   const state = {
     photos: [], byId: new Map(), raws: new Map(), groups: [], overrides: new Map(),
@@ -205,8 +207,7 @@
       $('pEta').textContent = i > 1 && i < n ? (left > 90 ? `เหลือประมาณ ${Math.ceil(left / 60)} นาที` : `เหลือประมาณ ${Math.ceil(left)} วินาที`) : '';
     };
     update(0);
-    try { await PCSKHeic.load(); }
-    catch (e) { toast(e.message, 'error'); return { out, failed: n }; }
+    // ไม่โหลดตัวแปลงล่วงหน้า: Safari แปลงเองได้ ตัวแปลงจะถูกโหลดเฉพาะเมื่อเบราว์เซอร์เปิด HEIC เองไม่ได้
     for (let i = 0; i < n && !state.cancelled; i++) {
       try { out.push(await PCSKHeic.toJpeg(list[i])); }
       catch (e) { failed++; console.warn('แปลง HEIC ไม่ได้', list[i].name, e); }
@@ -289,7 +290,7 @@
 
     // คิวรูปรอตรวจใบหน้า เก็บรูปย่อไว้ไม่เกิน QMAX รูป ไม่ให้กินหน่วยความจำ (รูปละราว 7 MB)
     // ถ้าตรวจใบหน้าตามไม่ทัน รูปที่เกินจะเก็บแค่ลำดับไว้ แล้วตัวตรวจเปิดไฟล์เองภายหลัง Worker จึงไม่ต้องรอ
-    const QMAX = 8;
+    const QMAX = MOBILE ? 3 : 8;
     const queue = [];
     let held = 0, wake = null, producing = true;
     const notify = () => { if (wake) { const w = wake; wake = null; w(); } };
@@ -312,7 +313,7 @@
       queue.splice(0).forEach(q => { if (q.src && q.src.close) q.src.close(); });
     })();
 
-    const nWorkers = clamp((navigator.hardwareConcurrency || 4) - 1, 1, 6);
+    const nWorkers = clamp((navigator.hardwareConcurrency || 4) - 1, 1, MOBILE ? 2 : 6);
     const workers = makeWorkers(nWorkers);
     const opts = { faceBmp: true };
     const loop = async analyze => {

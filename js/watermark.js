@@ -9,6 +9,14 @@
   let mark = null;  // โลโก้ลายน้ำพื้นโปร่งใส
 
   const canvas = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+  // Safari บน iPhone/iPad สร้าง canvas ได้ไม่เกินราว 16.7 ล้านพิกเซล ถ้าเกินจะได้ภาพว่าง/สร้างไฟล์ไม่ได้
+  // จึงย่อภาพที่ใหญ่กว่านี้ลงเล็กน้อย (รูป 24 ล้านพิกเซลจาก iPhone รุ่นใหม่ เหลือราว 16 ล้านพิกเซล)
+  const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const MAX_PIXELS = IS_IOS ? 16e6 : Infinity;
+  function fitSize(w, h) {
+    const k = Math.min(1, Math.sqrt(MAX_PIXELS / (w * h)));
+    return { w: Math.max(1, Math.floor(w * k)), h: Math.max(1, Math.floor(h * k)), scaled: k < 1 };
+  }
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
   // ตราโรงเรียน: หาขอบวงกลมจากพิกเซลที่ไม่ใช่สีขาว แล้วตัดเป็นวงกลม
@@ -231,9 +239,11 @@
   async function renderFile(file, o, enhance) {
     await ready();
     const bmp = await decode(file);
-    const c = canvas(bmp.width, bmp.height);
+    const sz = fitSize(bmp.width, bmp.height);
+    const c = canvas(sz.w, sz.h);
     const ctx = c.getContext('2d', { willReadFrequently: !!enhance });
-    ctx.drawImage(bmp, 0, 0);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(bmp, 0, 0, sz.w, sz.h);
     bmp.close();
     if (enhance && root.PCSKEnhance) root.PCSKEnhance.apply(ctx, c.width, c.height, enhance);
     if (o) draw(ctx, c.width, c.height, o);
@@ -284,7 +294,7 @@
   }
 
   root.PCSKWatermark = {
-    loadLogo, loadMark, ready, draw, renderFile, renderPreview, sampleScene, decode, STYLES,
+    loadLogo, loadMark, ready, draw, renderFile, renderPreview, sampleScene, decode, STYLES, fitSize, IS_IOS,
     fixExif, insertExif: withExif, hasLogo: () => !!logo, hasMark: () => !!mark
   };
 })(window);

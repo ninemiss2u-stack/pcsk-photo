@@ -27,6 +27,7 @@
 - `python3 -m http.server 8765` แล้วรันสคริปต์ Playwright
 - ไลบรารีอยู่ใน `vendor/` แล้ว ทดสอบตรวจใบหน้าจริงได้ (หรือ stub `window.PCSKFaces` ให้เร็ว) mock `navigator.share` สำหรับ iPhone
 - ทดสอบออฟไลน์: เปิดหน้าแรก รอ `navigator.serviceWorker.ready` แล้ว `context.setOffline(true)`
+- Safari จริง (HEIC ในเครื่อง, เมนูแชร์) ทดสอบในเครื่องนี้ไม่ได้ ให้ผู้ใช้ทำตามหัวข้อ "ทดสอบบน iPhone แบบไม่ต่อเน็ต" ใน README
 
 ## งานที่ยังเหลือ (ทำหรือไม่ก็ได้)
 - (ไม่มีจากรายการเดิม)

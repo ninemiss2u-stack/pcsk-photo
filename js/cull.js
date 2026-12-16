@@ -1000,117 +1000,178 @@
     return cand;
   }
 
-  async function writeAll(items, writeFile, onProgress) {
-    const used = new Set();
-    let done = 0;
-    // ใช้ค่าตั้งค่า ณ ตอนกดบันทึก ทุกรูปในชุดจึงได้ลายน้ำแบบเดียวกันแม้มีการปรับค่าระหว่างบันทึก
+  // สร้างไฟล์ที่จะบันทึกทีละไฟล์ตามลำดับ (ปรับภาพ + ลายน้ำ แล้วตามด้วย RAW คู่กัน ถ้ามี)
+  // ทำทีละรูปเมื่อถูกเรียก ไม่สร้างล่วงหน้าทั้งหมด หน่วยความจำจึงไม่เต็มเมื่อบันทึกรูปจำนวนมากบนมือถือ
+  // ใช้ค่าตั้งค่า ณ ตอนเริ่ม ทุกรูปในชุดจึงได้ลายน้ำแบบเดียวกันแม้มีการปรับค่าระหว่างบันทึก
+  function makeProducer(items, dir) {
+    const used = new Set(), queue = [];
     const wm = wmOpts() ? Object.assign({}, wmOpts()) : null, enh = enhOpts();
     const asIs = []; // รูปที่ปรับ/ใส่ลายน้ำไม่ได้ จึงคัดลอกต้นฉบับไปแทน
-    const totalFiles = items.reduce((a, it) => a + (it.raw ? 2 : 1), 0);
-    for (const it of items) {
-      let [stem, ext] = splitName(it.file.name);
-      let data = it.file;
-      if (wm || enh) {
-        try {
-          const r = await WM.renderFile(it.file, wm, enh);
-          data = r.blob;
-          ext = r.ext;
-        } catch (e) {
-          console.warn('ปรับภาพ/ใส่ลายน้ำไม่ได้ คัดลอกต้นฉบับแทน', it.file.name, e);
-          asIs.push(it.file.name);
+    const total = items.reduce((a, it) => a + (it.raw ? 2 : 1), 0);
+    let idx = 0;
+    async function next() {
+      if (!queue.length) {
+        if (idx >= items.length) return null;
+        const it = items[idx++];
+        let [stem, ext] = splitName(it.file.name);
+        let data = it.file;
+        if (wm || enh) {
+          try {
+            const r = await WM.renderFile(it.file, wm, enh);
+            data = r.blob;
+            ext = r.ext;
+          } catch (e) {
+            console.warn('ปรับภาพ/ใส่ลายน้ำไม่ได้ คัดลอกต้นฉบับแทน', it.file.name, e);
+            asIs.push(it.file.name);
+          }
         }
+        const rawExt = it.raw ? splitName(it.raw.name)[1] : null;
+        const finalStem = await uniqueStem(dir, stem, rawExt ? [ext, rawExt] : [ext], used);
+        const type = data.type || (ext === '.png' ? 'image/png' : 'image/jpeg');
+        queue.push(new File([data], finalStem + ext, { type }));
+        if (it.raw) queue.push(new File([it.raw], finalStem + rawExt, { type: it.raw.type || 'application/octet-stream' }));
       }
-      const rawExt = it.raw ? splitName(it.raw.name)[1] : null;
-      const finalStem = await uniqueStem(writeFile.dir, stem, rawExt ? [ext, rawExt] : [ext], used);
-      await writeFile(finalStem + ext, data);
-      onProgress(++done, totalFiles);
-      if (it.raw) { await writeFile(finalStem + rawExt, it.raw); onProgress(++done, totalFiles); }
+      return queue.shift();
     }
-    return { total: totalFiles, asIs };
+    return { next, total, asIs };
+  }
+
+  async function writeAll(items, writeFile, onProgress) {
+    const pr = makeProducer(items, writeFile.dir);
+    let f, done = 0;
+    while ((f = await pr.next())) {
+      await writeFile(f.name, f);
+      onProgress(++done, pr.total);
+    }
+    return { total: pr.total, asIs: pr.asIs };
   }
   const asIsNote = r => (r.asIs.length ? ` · ${num(r.asIs.length)} รูปปรับภาพไม่ได้ จึงบันทึกต้นฉบับแทน: ${r.asIs.slice(0, 3).join(', ')}${r.asIs.length > 3 ? ' ...' : ''}` : '');
 
   // ---------- บันทึกแบบไม่มีโฟลเดอร์ปลายทาง (มือถือ) ----------
-  const save = { files: [], batches: [], bi: 0, busy: false };
+  // วิธีบันทึกหลักแยกตามเครื่อง:
+  // - iPhone/iPad: เมนูแชร์ > "บันทึกรูปภาพ" เป็นทางเดียวที่รูปเข้าแอปรูปภาพได้
+  // - Android และคอมพิวเตอร์: ดาวน์โหลดทั้งหมด แตะครั้งเดียว รูปไปอยู่ในโฟลเดอร์ Download
+  // ทุกวิธีสร้างไฟล์ทีละรูป/ทีละชุดระหว่างบันทึก ไม่เก็บไฟล์ของทุกรูปไว้ในหน่วยความจำพร้อมกัน
+  const save = { items: [], total: 0, est: 0, gen: 0, work: null, sh: null };
   const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const IS_ANDROID = /Android/i.test(navigator.userAgent);
-  const ZIP_MAX = 1.5e9;
+  const ZIP_MAX = MOBILE ? 300e6 : 1.5e9; // .zip ต้องถือทุกไฟล์ไว้พร้อมกัน มือถือจึงจำกัดไว้ต่ำ
   const MANY = 100; // รูปเยอะกว่านี้ แนะนำให้ใช้คอมพิวเตอร์
+  // ขนาดชุดสำหรับเมนูแชร์: Chrome บน Android รับได้ครั้งละไม่เกิน 10 ไฟล์ / 50 MB
+  // iPhone ส่งชุดใหญ่เกินไปแล้วเมนูแชร์ค้างหรือบันทึกไม่ครบ จึงจำกัดไว้ที่ 20 รูป / 100 MB
+  const BATCH_N = IS_IOS ? 20 : 10, BATCH_B = IS_IOS ? 100e6 : 45e6;
+  // ลิงก์ดาวน์โหลด: iPhone ถามยืนยันทีละไฟล์ จึงต้องเก็บลิงก์ไว้นานพอให้กดครบ
+  const URL_TTL = IS_IOS ? 10 * 60e3 : 60e3;
 
-  // วิธีบันทึกหลักแยกตามเครื่อง:
-  // - iPhone/iPad: เมนูแชร์ เป็นทางเดียวที่รูปเข้าแอปรูปภาพได้ ส่งทุกรูปในครั้งเดียวก่อน ถ้าไม่ได้จึงแบ่งชุด
-  // - Android และคอมพิวเตอร์: ดาวน์โหลดทั้งหมด แตะครั้งเดียว รูปไปอยู่ในโฟลเดอร์ Download (แกลเลอรีแสดงเป็นอัลบั้ม Download)
-  // แบ่งชุดสำหรับเมนูแชร์: Chrome บน Android รับได้ครั้งละไม่เกิน 10 ไฟล์ / 50 MB
-  function shareBatches(files) {
-    const maxN = IS_IOS ? 20 : 10, maxB = IS_IOS ? 200e6 : 45e6;
-    const out = [];
-    let cur = [], bytes = 0;
-    for (const f of files) {
-      if (cur.length && (cur.length >= maxN || bytes + f.size > maxB)) { out.push(cur); cur = []; bytes = 0; }
-      cur.push(f);
-      bytes += f.size;
-    }
-    if (cur.length) out.push(cur);
-    return out;
-  }
   function canShare(files) {
     if (!navigator.share || !navigator.canShare) return false;
     try { return navigator.canShare({ files }); } catch (e) { return false; }
   }
-  const canShareAll = batches => batches.every(canShare);
-  // iPhone: ลองส่งทั้งหมดในครั้งเดียวก่อน ถ้าเครื่องบอกล่วงหน้าว่ารับไม่ได้ จึงแบ่งชุด
-  const firstBatches = files => (IS_IOS && canShare(files) ? [files] : shareBatches(files));
+  const shareSupported = () => canShare([new File([new Uint8Array(4)], 'test.jpg', { type: 'image/jpeg' })]);
+  const shareLabel = () => (IS_IOS ? 'บันทึกลงแอปรูปภาพ' : 'ส่งผ่านเมนูแชร์');
 
-  function saveLabels() {
-    const n = save.batches.length, cur = save.batches[save.bi]; // cur ว่างเมื่อส่งครบทุกชุดแล้ว
-    const base = IS_IOS ? 'บันทึกลงแอปรูปภาพ' : 'ส่งผ่านเมนูแชร์';
-    $('saveShare').textContent = n > 1 && cur ? `${base} ชุดที่ ${num(save.bi + 1)}/${num(n)} (${num(cur.length)} ไฟล์)` : base;
-    $('saveEach').textContent = `ดาวน์โหลดทั้งหมด (${num(save.files.length)} ไฟล์)`;
-    $('saveZip').textContent = 'รวมเป็นไฟล์ .zip ไฟล์เดียว';
+  function setWork(kind) {
+    save.work = kind;
+    keepAwake('save', !!kind || !!(save.sh && save.sh.pumping));
+    $('saveEach').disabled = kind === 'zip' || kind === 'each';
+    $('saveZip').disabled = !!kind;
   }
-  function saveHint(share) {
-    const batchNote = save.batches.length > 1 ? ` รูปเยอะเกินกว่าจะส่งทีเดียว จึงแบ่งเป็น ${num(save.batches.length)} ชุด แตะปุ่มซ้ำจนครบ` : '';
-    let t;
-    if (IS_IOS && share) t = `แตะ "บันทึกลงแอปรูปภาพ" แล้วเลือก "บันทึกรูปภาพ" (Save Images) รูปจะเข้าแอปรูปภาพ${batchNote}`;
-    else if (IS_ANDROID) t = 'แตะ "ดาวน์โหลดทั้งหมด" ครั้งเดียว รูปจะอยู่ในโฟลเดอร์ Download ดูได้ในแอปแกลเลอรี (อัลบั้ม Download) ถ้าเบราว์เซอร์ถามเรื่องดาวน์โหลดหลายไฟล์ ให้กด "อนุญาต"';
-    else if (IS_IOS) t = 'ไฟล์จะถูกดาวน์โหลดลงแอป Files (โฟลเดอร์ Downloads) เปิดแอป Files แล้วเลือกรูป แตะแชร์ > "บันทึกรูปภาพ" เพื่อย้ายเข้าแอปรูปภาพ';
-    else t = 'ไฟล์จะถูกบันทึกแยกทีละรูปลงโฟลเดอร์ดาวน์โหลด หากเบราว์เซอร์ถามเรื่องดาวน์โหลดหลายไฟล์ ให้กด "อนุญาต"';
-    if ((IS_IOS || IS_ANDROID) && save.files.length > MANY) t += ` · รูปเยอะขนาดนี้ ใช้คอมพิวเตอร์กับ Chrome หรือ Edge จะบันทึกลงโฟลเดอร์ได้ในครั้งเดียว`;
-    $('saveHint').textContent = t;
+
+  // ----- เมนูแชร์: เตรียมไฟล์ทีละชุด แล้วให้ผู้ใช้แตะส่ง (เบราว์เซอร์ต้องการให้แตะทุกครั้งที่เปิดเมนูแชร์) -----
+  function shareState() {
+    const sh = save.sh;
+    const b = $('saveShare');
+    if (!sh) { b.disabled = false; b.textContent = shareLabel(); return; }
+    const ready = sh.queue[0];
+    if (ready && ready.length) {
+      b.disabled = false;
+      const only = sh.done && sh.queue.length === 1 && sh.batchNo === 1;
+      b.textContent = only ? `${shareLabel()} (${num(ready.length)} ไฟล์)` : `${shareLabel()} ชุดที่ ${num(sh.batchNo)} (${num(ready.length)} ไฟล์)`;
+    } else {
+      b.disabled = true;
+      b.textContent = `กำลังเตรียมชุดที่ ${num(sh.batchNo)}... ${num(sh.made)}/${num(save.total)}`;
+    }
+    $('saveProgress').textContent = sh.sent ? `ส่งแล้ว ${num(sh.sent)} จาก ${num(save.total)} ไฟล์` : '';
   }
-  function openSave(files) {
-    const size = files.reduce((a, f) => a + f.size, 0);
-    save.files = files;
-    save.batches = firstBatches(files);
-    save.bi = 0;
-    const share = canShareAll(save.batches);
-    $('saveTitle').textContent = `พร้อมบันทึก ${num(files.length)} ไฟล์ (${fmtSize(size)})`;
-    $('saveShare').hidden = !share;
-    $('saveZip').hidden = !window.JSZip || size > ZIP_MAX;
-    // ปุ่มหลักอยู่บนสุดและเป็นสีเต็ม: iPhone ใช้เมนูแชร์ เครื่องอื่นใช้ดาวน์โหลด
-    const shareFirst = share && IS_IOS;
-    $('saveShare').classList.toggle('btn-ghost', !shareFirst);
-    $('saveEach').classList.toggle('btn-ghost', shareFirst);
-    $('saveShare').style.order = shareFirst ? 0 : 1;
-    $('saveEach').style.order = shareFirst ? 1 : 0;
-    saveHint(share);
-    saveLabels();
-    $('saveSheet').hidden = false;
-    document.body.classList.add('no-scroll');
+  function startShare() {
+    if (save.sh) return;
+    save.sh = { pr: makeProducer(save.items, null), queue: [], carry: null, done: false, pumping: false, inflight: false,
+      made: 0, sent: 0, batchNo: 1, skipped: [], gen: save.gen };
+    pump();
   }
-  function closeSave() {
-    if (save.busy) return;
-    $('saveSheet').hidden = true;
-    document.body.classList.remove('no-scroll');
-    save.files = [];
-    save.batches = [];
+  // เตรียมชุดถัดไปไว้ล่วงหน้า 1 ชุด (2 ชุดระหว่างที่เมนูแชร์เปิดอยู่) เพื่อไม่ให้ผู้ใช้ต้องรอนาน
+  async function pump() {
+    const sh = save.sh;
+    if (!sh || sh.pumping) return;
+    sh.pumping = true;
+    keepAwake('save', true);
+    try {
+      while (save.sh === sh && sh.gen === save.gen && !sh.done && sh.queue.length < (sh.inflight ? 2 : 1)) {
+        const batch = [];
+        let bytes = 0;
+        while (batch.length < BATCH_N) {
+          const f = sh.carry || await sh.pr.next();
+          sh.carry = null;
+          if (save.sh !== sh || sh.gen !== save.gen) return;
+          if (!f) { sh.done = true; break; }
+          if (!sh.carryCounted) sh.made++;
+          sh.carryCounted = false;
+          if (!canShare([f])) { sh.skipped.push(f.name); shareState(); continue; } // เช่น ไฟล์ RAW
+          if (batch.length && bytes + f.size > BATCH_B) { sh.carry = f; sh.carryCounted = true; break; }
+          batch.push(f);
+          bytes += f.size;
+          shareState();
+        }
+        if (batch.length) sh.queue.push(batch);
+        shareState();
+      }
+    } catch (e) { saveFail(e); }
+    finally {
+      sh.pumping = false;
+      keepAwake('save', !!save.work);
+      if (save.sh === sh) { shareState(); finishShareIfDone(); }
+    }
   }
-  function saveBusy(on) {
-    save.busy = on;
-    keepAwake('save', on);
-    ['saveShare', 'saveEach', 'saveZip'].forEach(id => { $(id).disabled = on; });
-    if (!on) saveLabels();
+  function finishShareIfDone() {
+    const sh = save.sh;
+    if (!sh || !sh.done || sh.queue.length || sh.inflight || sh.carry) return;
+    const pr = sh.pr;
+    closeSave();
+    if (sh.skipped.length) toast(`ส่งออก ${num(sh.sent)} ไฟล์แล้ว · ${num(sh.skipped.length)} ไฟล์ส่งผ่านเมนูแชร์ไม่ได้ (เช่น ไฟล์ RAW) ใช้ "ดาวน์โหลดทั้งหมด" แทน`, 'error');
+    else if (pr.asIs.length) toast(`ส่งออกครบ ${num(sh.sent)} ไฟล์แล้ว` + asIsNote(pr), 'error');
+    else toast(`ส่งออกครบ ${num(sh.sent)} ไฟล์แล้ว`);
   }
+  $('saveShare').onclick = async () => {
+    if (!save.sh) { startShare(); shareState(); return; } // วิธีรอง: แตะครั้งแรกเริ่มเตรียมไฟล์
+    const sh = save.sh, batch = sh.queue[0];
+    if (!batch) return;
+    // เรียกเมนูแชร์ทันทีในจังหวะที่แตะ (ถ้ารอทำอย่างอื่นก่อน เบราว์เซอร์จะไม่ยอมเปิด)
+    let pending;
+    try { pending = navigator.share({ files: batch }); }
+    catch (e) { pending = Promise.reject(e); }
+    sh.inflight = true;
+    $('saveShare').disabled = true;
+    // ปลดปุ่มเองหลังเมนูแชร์ปิด แม้ iPhone บางรุ่นจะไม่แจ้งผลกลับมา ปุ่มจึงไม่ล็อกค้าง
+    setTimeout(() => { if (save.sh === sh) shareState(); }, 1500);
+    pump(); // เตรียมชุดถัดไประหว่างที่เมนูแชร์เปิดอยู่
+    try {
+      await pending;
+      if (save.sh !== sh) return;
+      if (sh.queue[0] === batch) sh.queue.shift();
+      if (!batch.sent) { batch.sent = true; sh.sent += batch.length; sh.batchNo++; } // กันนับซ้ำถ้าแตะส่งชุดเดิมสองครั้ง
+    } catch (e) {
+      if (save.sh !== sh) return;
+      if (e.name === 'AbortError') { /* ผู้ใช้ปิดเมนูแชร์เอง ชุดนี้ยังรอส่งอยู่ */ }
+      else if (e.name === 'InvalidStateError') toast('เมนูแชร์เดิมยังค้างอยู่ ถ้ากดไม่ได้ ให้รีเฟรชหน้าเว็บแล้วเลือกรูปชุดเดิม (ผลการคัดจำไว้แล้ว)', 'error');
+      else { console.error(e); toast('เปิดเมนูแชร์ไม่สำเร็จ ลองใช้ "ดาวน์โหลดทั้งหมด" แทน', 'error'); }
+    }
+    sh.inflight = false;
+    shareState();
+    pump();
+    finishShareIfDone();
+  };
+
+  // ----- ดาวน์โหลดทั้งหมด: สร้างทีละไฟล์ ดาวน์โหลด แล้วไปไฟล์ถัดไป -----
   function download(blob, name) {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -1118,68 +1179,103 @@
     document.body.appendChild(a);
     a.click();
     a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    setTimeout(() => URL.revokeObjectURL(a.href), URL_TTL);
   }
   const saveFail = e => { console.error(e); toast('บันทึกไม่สำเร็จ: ' + ((e && e.message) || e), 'error'); };
 
-  $('saveShare').onclick = async () => {
-    if (save.busy) return;
-    saveBusy(true);
-    try {
-      await navigator.share({ files: save.batches[save.bi] });
-      save.bi++;
-      if (save.bi >= save.batches.length) {
-        const n = save.files.length;
-        saveBusy(false);
-        closeSave();
-        toast(`ส่งออกครบ ${num(n)} ไฟล์แล้ว`);
-        return;
-      }
-    } catch (e) {
-      if (e.name === 'AbortError') { /* ผู้ใช้ปิดเมนูแชร์เอง */ }
-      else if (save.bi === 0 && save.batches.length === 1 && save.files.length > 1) {
-        // ส่งทีเดียวไม่ผ่าน (เครื่องรับไฟล์ไม่ไหว): แบ่งเป็นชุดเล็ก ให้แตะใหม่
-        // เปิดเมนูแชร์ชุดถัดไปเองไม่ได้ เพราะเบราว์เซอร์ต้องการให้ผู้ใช้แตะทุกครั้ง
-        console.warn('ส่งทั้งหมดในครั้งเดียวไม่ได้ จึงแบ่งชุด', e);
-        save.batches = shareBatches(save.files);
-        saveHint(true);
-        toast(`ส่งทีเดียวไม่ได้ จึงแบ่งเป็น ${num(save.batches.length)} ชุด แตะปุ่มอีกครั้ง`, 'error');
-      } else { console.error(e); toast('เปิดเมนูแชร์ไม่สำเร็จ ลองใช้ "ดาวน์โหลดทั้งหมด" แทน', 'error'); }
-    }
-    saveBusy(false);
-  };
   $('saveEach').onclick = async () => {
-    if (save.busy) return;
-    saveBusy(true);
+    if (save.work) return;
+    const gen = save.gen, pr = makeProducer(save.items, null);
+    setWork('each');
+    let n = 0;
     try {
-      const n = save.files.length;
-      for (let i = 0; i < n; i++) {
-        $('saveEach').textContent = `กำลังดาวน์โหลด ${num(i + 1)}/${num(n)}`;
-        download(save.files[i], save.files[i].name);
-        await new Promise(r => setTimeout(r, 350)); // เว้นจังหวะ ไม่ให้เบราว์เซอร์ทิ้งไฟล์ที่สั่งถี่เกินไป
+      let f;
+      while ((f = await pr.next())) {
+        if (gen !== save.gen) return; // ปิดหน้าต่างบันทึกระหว่างทาง = หยุด
+        download(f, f.name);
+        n++;
+        $('saveEach').textContent = `กำลังดาวน์โหลด ${num(n)}/${num(pr.total)}`;
+        await new Promise(r => setTimeout(r, IS_IOS ? 800 : 350)); // เว้นจังหวะ ไม่ให้เบราว์เซอร์ทิ้งไฟล์ที่สั่งถี่เกินไป
       }
-      saveBusy(false);
+      setWork(null);
       closeSave();
-      toast(`ดาวน์โหลดแล้ว ${num(n)} ไฟล์ ดูได้ในโฟลเดอร์ดาวน์โหลดของเครื่อง`);
+      toast(`ดาวน์โหลดแล้ว ${num(n)} ไฟล์ ดูได้ในโฟลเดอร์ดาวน์โหลดของเครื่อง` + asIsNote(pr), pr.asIs.length ? 'error' : '');
       return;
     } catch (e) { saveFail(e); }
-    saveBusy(false);
+    if (gen === save.gen) { setWork(null); saveLabels(); }
   };
   $('saveZip').onclick = async () => {
-    if (save.busy) return;
-    saveBusy(true);
+    if (save.work) return;
+    const gen = save.gen, pr = makeProducer(save.items, null);
+    setWork('zip');
     try {
-      $('saveZip').textContent = 'กำลังสร้างไฟล์ .zip...';
       const zip = new JSZip();
-      save.files.forEach(f => zip.file(f.name, f));
+      let f, n = 0;
+      while ((f = await pr.next())) {
+        if (gen !== save.gen) return;
+        zip.file(f.name, f);
+        $('saveZip').textContent = `กำลังเตรียมไฟล์ .zip ${num(++n)}/${num(pr.total)}`;
+      }
+      $('saveZip').textContent = 'กำลังสร้างไฟล์ .zip...';
       const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+      if (gen !== save.gen) return;
       download(blob, state.settings.wm.on ? 'PCSK-PHOTO.zip' : 'รูปที่คัดแล้ว.zip');
-      saveBusy(false);
+      setWork(null);
       closeSave();
+      if (pr.asIs.length) toast(asIsNote(pr).slice(3), 'error');
       return;
     } catch (e) { saveFail(e); }
-    saveBusy(false);
+    if (gen === save.gen) { setWork(null); saveLabels(); }
   };
+
+  function saveLabels() {
+    shareState();
+    if (save.work !== 'each') $('saveEach').textContent = `ดาวน์โหลดทั้งหมด (${num(save.total)} ไฟล์)`;
+    if (save.work !== 'zip') $('saveZip').textContent = 'รวมเป็นไฟล์ .zip ไฟล์เดียว';
+  }
+  function saveHint(share) {
+    let t;
+    if (IS_IOS && share) t = `แตะ "บันทึกลงแอปรูปภาพ" แล้วเลือก "บันทึกรูปภาพ" (Save Images) รูปจะเข้าแอปรูปภาพ` + (save.total > BATCH_N ? ` ระบบเตรียมรูปให้ทีละชุด (ชุดละไม่เกิน ${BATCH_N} รูป) แตะปุ่มซ้ำจนครบ` : '');
+    else if (IS_ANDROID) t = 'แตะ "ดาวน์โหลดทั้งหมด" ครั้งเดียว รูปจะอยู่ในโฟลเดอร์ Download ดูได้ในแอปแกลเลอรี (อัลบั้ม Download) ถ้าเบราว์เซอร์ถามเรื่องดาวน์โหลดหลายไฟล์ ให้กด "อนุญาต"';
+    else if (IS_IOS) t = 'ไฟล์จะถูกดาวน์โหลดลงแอป Files (โฟลเดอร์ Downloads) ถ้า Safari ถามยืนยันการดาวน์โหลด ให้กดยืนยันทุกไฟล์ จากนั้นเปิดแอป Files เลือกรูป แตะแชร์ > "บันทึกรูปภาพ"';
+    else t = 'ไฟล์จะถูกบันทึกแยกทีละรูปลงโฟลเดอร์ดาวน์โหลด หากเบราว์เซอร์ถามเรื่องดาวน์โหลดหลายไฟล์ ให้กด "อนุญาต"';
+    if (MOBILE && save.total > MANY) t += ' · รูปเยอะขนาดนี้ ใช้คอมพิวเตอร์กับ Chrome หรือ Edge จะบันทึกลงโฟลเดอร์ได้ในครั้งเดียว';
+    $('saveHint').textContent = t;
+  }
+  function openSave(items) {
+    save.gen++;
+    save.items = items;
+    save.total = items.reduce((a, it) => a + (it.raw ? 2 : 1), 0);
+    save.est = items.reduce((a, it) => a + it.file.size + (it.raw ? it.raw.size : 0), 0);
+    save.sh = null;
+    setWork(null);
+    const share = shareSupported();
+    $('saveTitle').textContent = `พร้อมบันทึก ${num(save.total)} ไฟล์ (ประมาณ ${fmtSize(save.est)})`;
+    $('saveShare').hidden = !share;
+    $('saveZip').hidden = !window.JSZip || save.est > ZIP_MAX;
+    // ปุ่มหลักอยู่บนสุดและเป็นสีเต็ม: iPhone ใช้เมนูแชร์ เครื่องอื่นใช้ดาวน์โหลด
+    const shareFirst = share && IS_IOS;
+    $('saveShare').classList.toggle('btn-ghost', !shareFirst);
+    $('saveEach').classList.toggle('btn-ghost', shareFirst);
+    $('saveShare').style.order = shareFirst ? 0 : 1;
+    $('saveEach').style.order = shareFirst ? 1 : 0;
+    $('saveProgress').textContent = '';
+    saveHint(share);
+    if (shareFirst) startShare(); // เตรียมชุดแรกทันที พอผู้ใช้อ่านคำแนะนำจบก็พร้อมแตะ
+    saveLabels();
+    $('saveSheet').hidden = false;
+    document.body.classList.add('no-scroll');
+  }
+  // ปิดได้ทุกเมื่อ งานที่ค้างอยู่ (เตรียมไฟล์/ดาวน์โหลด) จะหยุด
+  function closeSave() {
+    save.gen++;
+    save.sh = null;
+    save.items = [];
+    setWork(null);
+    keepAwake('save', false);
+    $('saveSheet').hidden = true;
+    document.body.classList.remove('no-scroll');
+  }
   $('saveClose').onclick = closeSave;
   $('saveSheet').addEventListener('click', e => { if (e.target === $('saveSheet')) closeSave(); });
   document.addEventListener('keydown', e => { if (!$('saveSheet').hidden && e.key === 'Escape') closeSave(); });
@@ -1187,6 +1283,9 @@
   $('exportBtn').onclick = async () => {
     const items = exportItems();
     if (!items.length) return;
+    // เบราว์เซอร์ที่เลือกโฟลเดอร์ไม่ได้ (มือถือ, Firefox, Safari): เปิดหน้าต่างเลือกวิธีบันทึกทันที
+    // ไฟล์จะถูกสร้างระหว่างบันทึกตามวิธีที่เลือก
+    if (!window.showDirectoryPicker) { openSave(items); return; }
     const btn = $('exportBtn');
     const verb = state.settings.enh.on ? 'กำลังปรับภาพและบันทึก' : state.settings.wm.on ? 'กำลังใส่ลายน้ำและบันทึก' : 'กำลังบันทึก';
     const progress = (d, t) => { btn.textContent = `${verb} ${num(d)}/${num(t)}`; };
@@ -1196,28 +1295,19 @@
     keepAwake('export', true);
     $('restart').disabled = true;
     try {
-      if (window.showDirectoryPicker) {
-        let dir;
-        try { dir = await window.showDirectoryPicker({ id: 'cull-output', mode: 'readwrite', startIn: 'pictures' }); }
-        catch (e) { if (e.name === 'AbortError') return; throw e; }
-        const write = async (name, file) => {
-          const fh = await dir.getFileHandle(name, { create: true });
-          const w = await fh.createWritable();
-          await w.write(file);
-          await w.close();
-        };
-        write.dir = dir;
-        const r = await writeAll(items, write, progress);
-        const extra = [state.settings.enh.on && 'ปรับแสงและสีแล้ว', state.settings.wm.on && 'มีลายน้ำ PCSK PHOTO'].filter(Boolean).join(' ');
-        toast(`บันทึกแล้ว ${num(r.total)} ไฟล์${extra ? ` (${extra})` : ''} ลงโฟลเดอร์ "${dir.name}"${asIsNote(r)}`, r.asIs.length ? 'error' : '');
-      } else {
-        // เบราว์เซอร์ที่เลือกโฟลเดอร์ไม่ได้ (มือถือ, Firefox, Safari): เตรียมไฟล์แยกทีละรูป แล้วให้เลือกวิธีบันทึก
-        const files = [];
-        const write = async (name, data) => { files.push(new File([data], name, { type: data.type || '' })); };
-        const r = await writeAll(items, write, progress);
-        openSave(files);
-        if (r.asIs.length) toast(asIsNote(r).slice(3), 'error');
-      }
+      let dir;
+      try { dir = await window.showDirectoryPicker({ id: 'cull-output', mode: 'readwrite', startIn: 'pictures' }); }
+      catch (e) { if (e.name === 'AbortError') return; throw e; }
+      const write = async (name, file) => {
+        const fh = await dir.getFileHandle(name, { create: true });
+        const w = await fh.createWritable();
+        await w.write(file);
+        await w.close();
+      };
+      write.dir = dir;
+      const r = await writeAll(items, write, progress);
+      const extra = [state.settings.enh.on && 'ปรับแสงและสีแล้ว', state.settings.wm.on && 'มีลายน้ำ PCSK PHOTO'].filter(Boolean).join(' ');
+      toast(`บันทึกแล้ว ${num(r.total)} ไฟล์${extra ? ` (${extra})` : ''} ลงโฟลเดอร์ "${dir.name}"${asIsNote(r)}`, r.asIs.length ? 'error' : '');
     } catch (e) {
       console.error(e);
       toast('บันทึกไม่สำเร็จ: ' + ((e && e.message) || e), 'error');

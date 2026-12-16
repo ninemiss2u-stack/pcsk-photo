@@ -259,7 +259,9 @@
 .save-card h3 { margin: 0 32px 0 0; color: var(--primary); }
 .save-card p { margin: 0 0 4px; }
 .save-card .btn[hidden] { display: none; }
-#saveZip { order: 2; } /* ปุ่มหลักสลับลำดับตามเครื่อง ส่วน .zip อยู่ล่างสุดเสมอ */
+#saveZip { order: 2; }
+.save-progress { margin: 0; color: var(--primary); font-weight: 500; }
+.save-progress:empty { display: none; } /* ปุ่มหลักสลับลำดับตามเครื่อง ส่วน .zip อยู่ล่างสุดเสมอ */
 .save-x { position: absolute; top: 8px; right: 10px; background: none; border: 0; color: var(--muted); font-size: 1.7rem; line-height: 1; cursor: pointer; padding: 4px 8px; }
 
 /* ---------- ท้ายเว็บ ---------- */
